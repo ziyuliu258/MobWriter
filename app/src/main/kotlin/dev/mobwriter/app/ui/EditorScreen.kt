@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.model.PostListing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -236,6 +237,24 @@ fun EditorScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
+                            if (viewModel.blogWritesMarkdown) {
+                                AppDropdownMenuItem(
+                                    text = { Text(if (viewModel.scheduledOnSite) "改期" else "定时发布") },
+                                    onClick = { moreOpen = false; viewModel.openSchedulePicker() },
+                                )
+                                if (PublishSchedule.isScheduled(viewModel.date, blog.now())) {
+                                    AppDropdownMenuItem(
+                                        text = { Text("立即发布") },
+                                        onClick = { moreOpen = false; viewModel.openImmediateConfirm() },
+                                    )
+                                }
+                                if (viewModel.scheduledOnSite) {
+                                    AppDropdownMenuItem(
+                                        text = { Text("取消排期") },
+                                        onClick = { moreOpen = false; viewModel.openCancelConfirm() },
+                                    )
+                                }
+                            }
                             if (viewModel.engine == SiteEngine.Astro && viewModel.blogWritesMarkdown) {
                                 AppDropdownMenuItem(
                                     text = {
@@ -395,6 +414,32 @@ fun EditorScreen(
             },
         ) { Text("手机上还没发布的修改会被丢掉，换成仓库里现在的版本。") }
     }
+    viewModel.scheduleInstant?.let { instant ->
+        ScheduleConfirmSheet(
+            initial = instant,
+            picking = viewModel.schedulePicking,
+            workflowMissing = viewModel.workflowMissing == true,
+            now = { blog.now() },
+            onDismiss = viewModel::dismissPrompts,
+            onConfirm = viewModel::confirmSchedule,
+        )
+    }
+    if (viewModel.immediateConfirm) {
+        InkSheet(
+            onDismiss = viewModel::dismissPrompts,
+            title = "立即发布？",
+            primary = "立即发布",
+            onPrimary = viewModel::confirmImmediate,
+        ) { Text(PublishSchedule.IMMEDIATE_CONFIRMATION) }
+    }
+    if (viewModel.cancelConfirm) {
+        InkSheet(
+            onDismiss = viewModel::dismissPrompts,
+            title = "取消排期？",
+            primary = "退回草稿",
+            onPrimary = viewModel::confirmCancel,
+        ) { Text(PublishSchedule.CANCEL_CONFIRMATION) }
+    }
     if (tableOpen) {
         TableInsertSheet(
             onDismiss = { tableOpen = false },
@@ -484,7 +529,12 @@ fun EditorScreen(
 /** 标题下的一行：日期和这篇的归类摘要。点一下打开文章信息。 */
 @Composable
 private fun MetaSummary(viewModel: EditorViewModel, onOpen: () -> Unit) {
-    val date = viewModel.date.takeIf { it.isNotBlank() }?.let { PostListing.dateLabel(it, -1) } ?: "发布时写入现在的时间"
+    val date = when {
+        viewModel.date.isBlank() -> "发布时写入现在的时间"
+        viewModel.scheduledOnSite -> "已排期 · ${PublishSchedule.display(viewModel.date)}"
+        PublishSchedule.isScheduled(viewModel.date) -> "定时 · ${PublishSchedule.display(viewModel.date)}"
+        else -> PostListing.dateLabel(viewModel.date, -1)
+    }
     val parts = buildList {
         addAll(viewModel.authors)
         addAll(viewModel.categories)
@@ -526,8 +576,19 @@ private fun MetaSheet(
     onDismiss: () -> Unit,
 ) {
     val astro = viewModel.engine == SiteEngine.Astro
+    val dateHint = PublishSchedule.parse(viewModel.date)?.let { PublishSchedule.display(it.toInstant()) }
     InkBottomSheet(show = show, title = "文章信息", onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            InkField(
+                viewModel.date,
+                viewModel::onDateChange,
+                "日期",
+                supporting = if (dateHint != null) {
+                    "$dateHint。留空则立即发布时写入现在的时间。"
+                } else {
+                    "留空则立即发布时写入现在的时间。定时发布会改成所选的未来时间，并按 Asia/Shanghai 显示。"
+                },
+            )
             MetaChips(
                 title = "作者",
                 chosen = viewModel.authors,

@@ -22,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.time.Instant
 
 data class BlogProfile(
     val author: String = "",
@@ -191,13 +192,50 @@ class BlogService(
         runCatching { github.readBytes(settings.owner, settings.repo, path, settings.branch) }.getOrNull()
             ?.takeIf { it.isNotEmpty() }
 
+    fun now(): Instant = clock.instant()
+
+    /** 博客仓库里是否已经有用户自行安装的定时重建工作流。检查失败时视为未安装。 */
+    fun scheduleWorkflowInstalled(): Boolean {
+        if (settings.owner.isBlank() || settings.repo.isBlank()) return false
+        return runCatching {
+            github.fileExists(settings.owner, settings.repo, PublishSchedule.WORKFLOW_PATH, settings.branch)
+        }.getOrDefault(false)
+    }
+
+    /** 把未来时间写入文章目录的 Front-matter。不会创建或提交工作流文件。 */
+    fun schedule(document: PostDocument, at: Instant): PublishReport {
+        PublishSchedule.rejectReason(at, now())?.let { throw BlogException(it) }
+        return publish(
+            document.copy(date = PublishSchedule.format(at, settings.engine)),
+            scheduled = true,
+        )
+    }
+
+    /** 取消排期：从文章目录移出，改存为草稿，避免文章因此上线。 */
+    fun cancelSchedule(document: PostDocument): PublishReport {
+        if (document.path.isNullOrBlank() || document.sha.isNullOrBlank()) {
+            throw BlogException("这篇文章还没排上期，不用取消。")
+        }
+        return publish(document, asDraft = true, retainOriginal = false)
+    }
+
+    /** 立即发布：日期改成当前时间，并写入文章目录。 */
+    fun publishImmediately(document: PostDocument, at: Instant = now()): PublishReport =
+        publish(document.copy(date = PublishSchedule.format(at, settings.engine)))
+
     fun publish(
         document: PostDocument,
         asDraft: Boolean = false,
         retainOriginal: Boolean = false,
         asMdx: Boolean = false,
+        scheduled: Boolean = false,
     ): PublishReport {
         if (document.title.isBlank()) throw BlogException("先写标题。")
+        if (scheduled && settings.outputDirectory != null) throw BlogException("静态站点不能定时发布。")
+        if (scheduled && asDraft) throw BlogException("定时发布会写入文章目录，不会存成草稿。")
+        if (scheduled && !PublishSchedule.isScheduled(document.date, now())) {
+            throw BlogException("定时发布要选一个未来的时间。")
+        }
         if (settings.outputDirectory != null) {
             if (asDraft) throw BlogException("草稿保存在本机。")
             return StaticPublisher(github, settings, readLocal, uploads ?: defaultUploads, clock).publish(document)
@@ -227,6 +265,8 @@ class BlogService(
         }
         val message = when {
             asDraft -> "草稿：${document.title}"
+            scheduled && staying -> "改期：${document.title}"
+            scheduled -> "排期：${document.title}"
             staying -> "更新：${document.title}"
             else -> "发布：${document.title}"
         }
@@ -240,8 +280,9 @@ class BlogService(
             shaForWrite,
         )
         if (!retainOriginal && oldPath != null && oldPath != path && !oldSha.isNullOrBlank()) {
+            val deleteMessage = if (asDraft) "退回草稿：${document.title}" else "移出草稿：${document.title}"
             runCatching {
-                github.delete(settings.owner, settings.repo, oldPath, "移出草稿：${document.title}", settings.branch, oldSha)
+                github.delete(settings.owner, settings.repo, oldPath, deleteMessage, settings.branch, oldSha)
             }
         }
         val build = if (asDraft || !settings.autoBuild) {
@@ -250,7 +291,8 @@ class BlogService(
         } else {
             dispatch()
         }
-        return PublishReport(path, sha, build.first, build.second)
+        val detail = if (scheduled) "${build.second}\n${PublishSchedule.CONFIRMATION}" else build.second
+        return PublishReport(path, sha, build.first, detail)
     }
 
     private fun summaryOf(path: String, sha: String): PostSummary {

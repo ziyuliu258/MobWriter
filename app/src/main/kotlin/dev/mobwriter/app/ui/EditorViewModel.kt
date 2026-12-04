@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.blog.ImageHosts
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.InlineEdit
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.Instant
 
 data class EditorBlock(val id: Long, val block: Block)
 
@@ -108,6 +110,22 @@ class EditorViewModel(
     val blogWritesMarkdown: Boolean
         get() = canPublishBlog && blog.settings.outputDirectory == null
 
+    /** 已经提交到文章目录、日期仍在未来的文章。 */
+    val scheduledOnSite: Boolean
+        get() {
+            val current = path ?: return false
+            if (sha.isNullOrBlank() || !PublishSchedule.isScheduled(date, blog.now())) return false
+            val posts = blog.settings.postsPath.trim().trim('/')
+            return current.substringBeforeLast('/', "") == posts || current.startsWith("$posts/")
+        }
+
+    var scheduleInstant by mutableStateOf<Instant?>(null)
+    var schedulePicking by mutableStateOf(false)
+    var immediateConfirm by mutableStateOf(false)
+    var cancelConfirm by mutableStateOf(false)
+    var workflowMissing by mutableStateOf<Boolean?>(null)
+
+    private var pendingMdx = false
     private var ids = 1L
     private var saveJob: Job? = null
     /** 点「不保存」后置位；之后新建的防抖保存任务直接放弃，避免删除草稿后又被标题输入重建。 */
@@ -583,24 +601,151 @@ class EditorViewModel(
         }
     }
 
+    fun onDateChange(value: String) {
+        date = value
+        scheduleSave()
+    }
+
+    fun dismissPrompts() {
+        scheduleInstant = null
+        schedulePicking = false
+        immediateConfirm = false
+        cancelConfirm = false
+    }
+
+    /** 打开时间选择。确认之前不会提交。 */
+    fun openSchedulePicker() {
+        if (title.isBlank()) {
+            notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
+            return
+        }
+        pendingMdx = false
+        immediateConfirm = false
+        cancelConfirm = false
+        val now = blog.now()
+        val parsed = PublishSchedule.parse(date)?.toInstant()
+        schedulePicking = true
+        scheduleInstant = if (parsed != null && parsed.isAfter(now)) parsed else PublishSchedule.defaultFuture(now)
+        refreshWorkflow()
+    }
+
+    fun openImmediateConfirm() {
+        if (title.isBlank()) {
+            notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
+            return
+        }
+        scheduleInstant = null
+        schedulePicking = false
+        cancelConfirm = false
+        immediateConfirm = true
+    }
+
+    fun openCancelConfirm() {
+        scheduleInstant = null
+        schedulePicking = false
+        immediateConfirm = false
+        cancelConfirm = true
+    }
+
+    fun confirmSchedule(at: Instant) {
+        val reason = PublishSchedule.rejectReason(at, blog.now())
+        if (reason != null) {
+            notice = Notice("不能排到过去", reason)
+            return
+        }
+        val formatted = PublishSchedule.format(at, engine)
+        val mdx = pendingMdx
+        dismissPrompts()
+        beginPublish(asDraft = false, asMdx = mdx, scheduled = true, dateOverride = formatted)
+    }
+
+    fun confirmImmediate() {
+        val formatted = PublishSchedule.format(blog.now(), engine)
+        dismissPrompts()
+        beginPublish(asDraft = false, asMdx = false, scheduled = false, dateOverride = formatted)
+    }
+
+    fun confirmCancel() {
+        dismissPrompts()
+        syncSource(parsingMdx())
+        viewModelScope.launch {
+            cancelPendingPersist()
+            busy = "正在退回草稿"
+            try {
+                val document = toDocument()
+                val report = withContext(Dispatchers.IO) { blog.cancelSchedule(document) }
+                val saved = document.copy(path = report.path, sha = report.sha)
+                path = report.path
+                sha = report.sha
+                drafts.save(draftKey, saved)
+                notice = Notice(
+                    "已退回草稿",
+                    "排期已取消。文章已从文章目录移出，改存为草稿，不会因此立即上线。",
+                    finished = true,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                drafts.save(draftKey, toDocument())
+                notice = Notice("没有取消", exception.message ?: "请检查网络和令牌")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
     fun publish(asDraft: Boolean, asMdx: Boolean = false) {
         if (title.isBlank()) {
             notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
             return
         }
+        if (!asDraft && blog.settings.outputDirectory == null && PublishSchedule.isScheduled(date, blog.now())) {
+            pendingMdx = asMdx && engine == SiteEngine.Astro
+            openScheduleConfirm()
+            return
+        }
+        beginPublish(asDraft, asMdx, scheduled = false, dateOverride = null)
+    }
+
+    private fun openScheduleConfirm() {
+        val instant = PublishSchedule.parse(date)?.toInstant() ?: return
+        immediateConfirm = false
+        cancelConfirm = false
+        schedulePicking = false
+        scheduleInstant = instant
+        refreshWorkflow()
+    }
+
+    private fun refreshWorkflow() {
+        workflowMissing = null
+        viewModelScope.launch {
+            workflowMissing = withContext(Dispatchers.IO) { !blog.scheduleWorkflowInstalled() }
+        }
+    }
+
+    private fun beginPublish(asDraft: Boolean, asMdx: Boolean, scheduled: Boolean, dateOverride: String?) {
+        if (dateOverride != null) date = dateOverride
         val writeMdx = asMdx && engine == SiteEngine.Astro && blog.settings.outputDirectory == null
         syncSource(parsingMdx() || writeMdx)
         viewModelScope.launch {
             cancelPendingPersist()
-            busy = if (asDraft) "正在存草稿" else if (writeMdx) "正在存成 MDX" else "正在发布"
+            busy = when {
+                asDraft -> "正在存草稿"
+                scheduled -> "正在排期"
+                writeMdx -> "正在存成 MDX"
+                else -> "正在发布"
+            }
             try {
-                val report = withContext(Dispatchers.IO) { blog.publish(toDocument(), asDraft, asMdx = writeMdx) }
+                val report = withContext(Dispatchers.IO) {
+                    blog.publish(toDocument(), asDraft, asMdx = writeMdx, scheduled = scheduled)
+                }
                 path = report.path
                 sha = report.sha
                 clearPendingImages(report.path)
                 drafts.delete(draftKey)
                 if (!asDraft) privateDraft?.removeAfterPublish()
                 val resultTitle = when {
+                    scheduled -> "已排期"
                     asDraft -> "草稿已保存"
                     blog.settings.siteUrl.isNotBlank() -> "已提交发布"
                     else -> "已发布"
@@ -610,7 +755,7 @@ class EditorViewModel(
                 throw exception
             } catch (exception: Exception) {
                 drafts.save(draftKey, toDocument())
-                notice = Notice("没有发出去", exception.message ?: "请检查网络和令牌")
+                notice = Notice(if (scheduled) "没有排上" else "没有发出去", exception.message ?: "请检查网络和令牌")
             } finally {
                 busy = null
             }
@@ -753,6 +898,8 @@ class EditorViewModel(
 
     private fun snapshot(): String = buildString {
         append(title.trim())
+        append('\u0000')
+        append(date)
         append('\u0000')
         append(series)
         append('\u0000')

@@ -76,6 +76,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.mobwriter.app.R
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.OkHttpTransport
 import dev.mobwriter.app.core.model.AccountSession
@@ -372,6 +373,7 @@ private fun AppContent(
             MainTab.Home -> key(accountId) {
                 PostListScreen(
                     catalog = catalog,
+                    blog = blog,
                     filter = filter,
                     onFilter = { filter = it },
                     onGrouping = { onAppearance(appearance.copy(grouping = it)) },
@@ -927,6 +929,7 @@ internal fun PostListScreen(
     }
     PostListScreen(
         catalog = catalog,
+        blog = blog,
         filter = filter,
         onFilter = { filter = it },
         grouping = shownGrouping,
@@ -943,6 +946,7 @@ internal fun PostListScreen(
 @Composable
 internal fun PostListScreen(
     catalog: PostCatalog,
+    blog: BlogService,
     filter: PostFilter,
     onFilter: (PostFilter) -> Unit,
     grouping: PostGrouping,
@@ -959,7 +963,12 @@ internal fun PostListScreen(
     LaunchedEffect(catalog) { catalog.open() }
     val year = remember { LocalDate.now().year }
     val shown = remember(catalog.posts, filter) { catalog.posts.filter(filter::matches) }
-    val groups = remember(shown, grouping) { PostListing.group(shown, grouping) }
+    val scheduled = remember(shown) { shown.filter { !it.broken && PublishSchedule.isScheduled(it.date) } }
+    val groups = remember(shown, scheduled, grouping) {
+        PostListing.group(shown.filterNot { post -> scheduled.any { it.path == post.path } }, grouping)
+    }
+    var pendingSchedule by remember { mutableStateOf<PendingSchedule?>(null) }
+    HomeScheduleDialogs(pendingSchedule, blog, catalog) { pendingSchedule = null }
     val categories = remember(catalog.posts) { catalog.posts.flatMap { it.categories }.filter(String::isNotBlank).distinct().sorted() }
     val tags = remember(catalog.posts) { catalog.posts.flatMap { it.tags }.filter(String::isNotBlank).distinct().sorted() }
     val currentFilter by rememberUpdatedState(filter)
@@ -1056,6 +1065,25 @@ internal fun PostListScreen(
                         tags = emptyList(),
                         draft = true,
                     ) { onOpenCloudDraft(draft.id) }
+                }
+            }
+        }
+        if (scheduled.isNotEmpty()) {
+            inkSection(title = "已排期", key = "scheduled") {
+                scheduled.forEach { post ->
+                    PostItem(
+                        title = post.title,
+                        meta = listOf(PublishSchedule.display(post.date)),
+                        tags = post.tags,
+                        excerpt = post.plain,
+                        draft = true,
+                        onTag = { onFilter(filter.toggleTag(it)) },
+                    ) { onOpen(post.path) }
+                    ScheduleActions(
+                        onReschedule = { pendingSchedule = PendingSchedule.Reschedule(post) },
+                        onCancel = { pendingSchedule = PendingSchedule.Cancel(post) },
+                        onImmediate = { pendingSchedule = PendingSchedule.Immediate(post) },
+                    )
                 }
             }
         }
@@ -1161,6 +1189,28 @@ private fun excerptOf(plain: String): String = plain
     .replace(Regex("""\s+"""), " ")
     .trim()
     .take(140)
+
+@Composable
+private fun ScheduleActions(onReschedule: () -> Unit, onCancel: () -> Unit, onImmediate: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        ScheduleAction("改期", onReschedule)
+        ScheduleAction("取消排期", onCancel)
+        ScheduleAction("立即发布", onImmediate)
+    }
+}
+
+@Composable
+private fun ScheduleAction(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        color = Cinnabar,
+        style = MiuixTheme.textStyles.footnote1,
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+    )
+}
 
 /** 列表里的一篇：衬线标题，两行摘要，一行淡墨的日期，下面一排标签胶囊。草稿用主色标出。 */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

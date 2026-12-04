@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.mobwriter.app.core.blog.BlogService
+import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.data.StoredDraft
@@ -105,5 +106,34 @@ internal class PostCatalog(
                 drafts.list()
             }
         }
+    }
+
+    /** 取消排期后把文章留在本机草稿里，主页草稿区才能看到它。 */
+    suspend fun saveDraft(key: String, document: PostDocument) {
+        withContext(Dispatchers.IO) { drafts.save(key, document) }
+        local = withContext(Dispatchers.IO) { drafts.list() }
+    }
+
+    /** 改期或立即发布后，如果手机上还有这篇的未提交修改，只更新它的日期。 */
+    suspend fun replaceDraftDate(remotePath: String, date: String) {
+        val key = DraftStore.keyForRemote(remotePath)
+        val existing = withContext(Dispatchers.IO) { drafts.load(key) } ?: return
+        saveDraft(key, existing.document.copy(date = date))
+    }
+
+    /** 排期操作完成后刷新列表，并等这次刷新结束。 */
+    suspend fun refreshNow() {
+        local = withContext(Dispatchers.IO) { drafts.list() }
+        if (!connected) {
+            posts = emptyList()
+            error = null
+            ready = true
+            return
+        }
+        val fresh = withContext(Dispatchers.IO) { blog.listPosts(posts) }
+        posts = fresh
+        error = null
+        ready = true
+        withContext(Dispatchers.IO) { drafts.saveCatalog(source, fresh) }
     }
 }

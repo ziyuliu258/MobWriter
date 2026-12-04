@@ -16,6 +16,7 @@
 - 从相册插入图片。选图后会先按长边缩小，再压成 WebP。Hexo 默认同文章目录，也可以改成 `source/` 下的图片目录。Astro 放到 `src/assets/imgs/`，正文写成相对路径。
 - 写作过程中的修改保存在手机上。发布到文章目录成功后，这篇本地修改会被清除。
 - 发布提交到文章目录，默认是 `source/_posts`。存草稿写入同级的 `_drafts`；编辑已发布文章时，草稿是一份副本，已发布的原文不会被替换。Hexo 默认不会生成草稿。
+- 发布时可以改选定时发布。确认后才把未来时间写入 Front-matter。主页在草稿附近列出已排期的文章。
 - 可以在发布后触发仓库中的 GitHub Actions，执行 `hexo generate --deploy`。自动构建可在设置中关闭。
 - 底部有「主页」和「我的」。文章列表在主页，设置在「我的」里。
 - 设置里的「检查更新」读取 GitHub Release。可以下载时直接安装；不能安装时打开发布页面。
@@ -49,6 +50,16 @@ cd MobWriter
 
 把 [`deploy/publish.yml`](deploy/publish.yml) 复制为 Hexo 仓库的 `.github/workflows/publish.yml`。私密配置和密钥的写法在模板里。没有这份工作流时，文章仍会写入仓库，站点在下次部署后更新。
 
+## 定时发布
+
+默认仍是立即发布。选择「定时发布」时，先在手机上选一个未来的本地时间，界面按 Asia/Shanghai 显示。确认之前不会提交。文章仍写入正常的文章目录，Front-matter 使用这个时间。墨哺没有云端定时服务器。
+
+站点需要在构建时跳过未来日期的文章，否则文章一提交就可能出现在公开页面上。Hexo 要把 `future` 设为 `false`。Astro 需要在构建时自行跳过未来日期。到点后再由你自己的 GitHub Actions 重新构建。应用不能保证文章会在预定时间出现在公开站点上。
+
+定时重建工作流不会自动提交到博客仓库。需要时，把 [`deploy/schedule.yml`](deploy/schedule.yml) 复制为 `.github/workflows/mobwriter-schedule.yml`。模板里只有 GitHub Secrets 占位。仓库里还没有这份文件时，确认排期会说明模板的位置。
+
+主页在草稿附近列出「已排期」和上线时间，可以改期。取消排期会把文章退回草稿，避免它直接上线。「立即发布」是另一步，需要再确认一次。文章信息里可以查看和修改日期；没有选择定时发布时，立即发布仍可以在日期为空时写入当前时间。
+
 ## 在手机上安装新版本
 
 [`.github/workflows/release-apk.yml`](.github/workflows/release-apk.yml) 会构建安装包并发布到 GitHub Release。合并到 `master` 之后，工作流先跑仓库测试。测试通过后，如果已经有正式标签还没有 Release，就给最早的那个标签补上 Release：安装包从该标签已经指向的提交构建，标签不会被移动，也不会改去分配下一个版本号。只有每个正式标签都已经有 Release 时，才把修订号加一。因此 `v0.1.2` 已经指向旧提交但还没有 Release 时，下一次自动发布仍然是 `v0.1.2`，而不是 `v0.1.3`。另外两种方式仍然可用：
@@ -79,7 +90,7 @@ cd MobWriter
 
 提交前运行 `python3 scripts/check-privacy.py`。它只报告问题所在文件和类别，不打印配置内容。执行 `git config core.hooksPath .githooks` 可以启用本地提交检查。
 
-`app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 是博客仓库可用的工作流模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
+`app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 与 `deploy/schedule.yml` 是博客仓库可自行复制的工作流模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
 
 ## MobWriter 账号与私密文稿
 
