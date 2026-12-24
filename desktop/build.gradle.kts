@@ -7,6 +7,11 @@ import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 /** 安装包版本，jpackage 只收 x.y.z。发布时用 -Pmobwriter.versionName 传入。 */
 val desktopVersion = providers.gradleProperty("mobwriter.versionName").orNull
     ?.takeIf { it.matches(Regex("^[1-9][0-9]*(\\.[0-9]+){1,2}$")) } ?: "1.0.0"
+/** 更新源，也用来找账号服务的地址：不传就无法注册和登录。写法与 :app 相同，-P 参数优先，其次是环境变量。 */
+fun buildValue(property: String, env: String): String =
+    (providers.gradleProperty(property).orNull ?: System.getenv(env)).orEmpty().trim()
+        .takeIf { it.matches(Regex("^[A-Za-z0-9_.-]{0,100}$")) }.orEmpty()
+
 val isWindowsHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
 
 plugins {
@@ -29,6 +34,11 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "dev.mobwriter.desktop.MainKt"
+        jvmArgs(
+            "-Dmobwriter.updateOwner=" + buildValue("mobwriter.updateOwner", "MOBWRITER_UPDATE_OWNER"),
+            "-Dmobwriter.updateRepo=" + buildValue("mobwriter.updateRepo", "MOBWRITER_UPDATE_REPO"),
+            "-Dmobwriter.versionCode=" + buildValue("mobwriter.versionCode", "MOBWRITER_VERSION_CODE"),
+        )
         nativeDistributions {
             // jpackage 不能交叉打包：Deb 在 Linux、Dmg 在 macOS 上产出，Windows 用下面的 packageInstaller。
             targetFormats(TargetFormat.Deb, TargetFormat.Dmg)

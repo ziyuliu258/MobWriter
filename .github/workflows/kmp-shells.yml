@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# 打进各端安装包，账号服务的地址从这个仓库的 Release 里找。
+env:
+  MOBWRITER_UPDATE_OWNER: ${{ github.repository_owner }}
+  MOBWRITER_UPDATE_REPO: ${{ github.event.repository.name }}
+
 concurrency:
   group: kmp-shells-${{ github.ref }}
   cancel-in-progress: true
@@ -121,7 +126,8 @@ jobs:
           cd iosApp
           xcodebuild -project iosApp.xcodeproj -scheme iosApp -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            MOBWRITER_UPDATE_OWNER="$MOBWRITER_UPDATE_OWNER" MOBWRITER_UPDATE_REPO="$MOBWRITER_UPDATE_REPO" build
       - name: Package the macOS app
         run: ./gradlew :desktop:packageDmg --build-cache
       - uses: actions/upload-artifact@v4
