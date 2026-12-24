@@ -18,6 +18,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performScrollTo
 import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
@@ -47,6 +51,13 @@ class MainShellTest {
 
     @get:Rule
     val rule = createComposeRule()
+
+    /** 往回滚时目标会停在半透明顶栏下面，再往下拉一点才点得到。 */
+    private fun clickClearOfTopBar(text: String) {
+        rule.onNodeWithText(text).performScrollTo()
+        rule.onAllNodes(hasScrollToIndexAction()).onFirst().performTouchInput { swipeDown(startY = centerY, endY = centerY + height / 4f) }
+        rule.onNodeWithText(text).performClick()
+    }
 
     @Test
     fun bottomBarHasHomeAndProfileOnly() {
@@ -86,6 +97,8 @@ class MainShellTest {
         val appearanceTop = rule.onNodeWithText("外观").fetchSemanticsNode().boundsInRoot.top
         assertTrue(accountTop < appearanceTop)
         rule.onNodeWithText("账户信息").performClick()
+        // 小屏上这一行正好在悬浮底栏后面，先往上滑再点
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
         rule.onNodeWithText("外观").performClick()
         rule.runOnIdle {
             assertTrue(account)
@@ -118,12 +131,14 @@ class MainShellTest {
         rule.onNodeWithText("example-owner").assertIsDisplayed()
         rule.onNodeWithText("example-app").assertIsDisplayed()
         rule.onNodeWithText("图片放在哪").performScrollTo().assertIsDisplayed()
+        // 分段按钮自己也是滚动区，performScrollTo 只会滚它里面；先滚到下面的说明，按钮就露出来了
+        rule.onNodeWithText("最长边 1920，WebP 质量 80。定位和设备信息会去掉，旋转会保留。").performScrollTo()
         rule.onNodeWithText("跟文章放在一起").assertIsDisplayed()
         rule.onNodeWithText("站点图片目录").assertIsDisplayed()
         rule.onNodeWithText("最长边 1920，WebP 质量 80。定位和设备信息会去掉，旋转会保留。")
             .performScrollTo()
             .assertIsDisplayed()
-        rule.onNodeWithText("插图压缩").assertIsDisplayed()
+        rule.onNodeWithText("插图压缩").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("清晰").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("标准").assertIsDisplayed()
         rule.onNodeWithText("省空间").assertIsDisplayed()
@@ -237,10 +252,10 @@ class MainShellTest {
             assertEquals("test-access-key-991", saved?.imageHost?.accessKey)
             assertEquals("https://storage.example", saved?.imageHost?.endpoint)
         }
-        rule.onNodeWithText("图片仓库").performScrollTo().performClick()
+        clickClearOfTopBar("图片仓库")
         rule.onNodeWithText("公开地址模板").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("接口地址").assertDoesNotExist()
-        rule.onNodeWithText("博客仓库").performScrollTo().performClick()
+        clickClearOfTopBar("博客仓库")
         rule.onNodeWithText("接口地址").assertDoesNotExist()
         rule.onNodeWithText("公开地址模板").assertDoesNotExist()
         rule.onNodeWithContentDescription("保存").performClick()
