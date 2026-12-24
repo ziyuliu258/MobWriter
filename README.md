@@ -106,3 +106,7 @@ Xcode 构建时会先运行 `:shared:embedAndSignAppleFrameworkForXcode`。在 W
 ## MobWriter 账号与私密文稿
 
 打开应用后注册或登录 MobWriter 账号。手机号和 GitHub 账号都不是注册条件。私密文稿支持新建草稿、直接编辑 Markdown 和导入原稿。托管平台授权入口位于「我的 → 绑定托管账号」。服务配置与文稿接口见[同步服务说明](server/README.md)。
+
+## 许可证
+
+墨哺以 [GNU GPLv3](LICENSE) 发布。随附的第三方组件保留各自的许可证，见 `third_party/`。
