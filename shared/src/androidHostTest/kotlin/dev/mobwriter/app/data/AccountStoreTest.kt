@@ -8,6 +8,9 @@ import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.ImageHostSettings
 import dev.mobwriter.app.core.model.ImageStore
 import dev.mobwriter.app.core.model.PostDocument
+import dev.mobwriter.app.platform.AndroidPlatform
+import dev.mobwriter.app.platform.AndroidPreferences
+import dev.mobwriter.app.platform.BuildInfo
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +40,7 @@ import javax.crypto.SecretKey
 @Config(sdk = [35])
 class AccountStoreTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val platform = AndroidPlatform(context, BuildInfo("", "", 1, "1.0.0"))
 
     @Before
     fun cleanDrafts() {
@@ -51,20 +55,20 @@ class AccountStoreTest {
             .putString("repo", "blog")
             .putString("token", "token-alpha-kept")
             .commit()
-        val loose = DraftStore(context)
+        val loose = DraftStore(platform)
         loose.save("n-old", PostDocument(title = "旧草稿"))
         val stored = File(context.filesDir, "drafts/_signed_out/n-old.json")
         val root = File(context.filesDir, "drafts")
         stored.renameTo(File(root, "n-old.json"))
 
-        val session = AccountStore(prefs).load()
-        DraftStore.migrateLooseDrafts(context, session.active?.id)
+        val session = AccountStore(AndroidPreferences(prefs)).load()
+        DraftStore.migrateLooseDrafts(platform, session.active?.id)
 
         assertEquals("alpha", session.active?.settings?.owner)
         assertEquals("token-alpha-kept", session.active?.settings?.token)
-        assertEquals("旧草稿", DraftStore(context, session.active!!.id).load("n-old")?.document?.title)
+        assertEquals("旧草稿", DraftStore(platform, session.active!!.id).load("n-old")?.document?.title)
         assertFalse(File(root, "n-old.json").exists())
-        assertEquals(session.active?.id, AccountStore(prefs).load().activeId)
+        assertEquals(session.active?.id, AccountStore(AndroidPreferences(prefs)).load().activeId)
         assertFalse(prefs.contains("owner"))
         assertFalse(prefs.contains("repo"))
         assertFalse(prefs.contains("token"))
@@ -83,7 +87,7 @@ class AccountStoreTest {
             .putString("workflow", "publish.yml")
             .putString("token", "token-alpha-kept")
             .commit()
-        val store = AccountStore(prefs)
+        val store = AccountStore(AndroidPreferences(prefs))
         val migrated = store.load()
         store.save(migrated.remove(migrated.activeId!!))
         assertTrue(store.load().accounts.isEmpty())
@@ -102,7 +106,7 @@ class AccountStoreTest {
     fun loadDropsLeftoverLegacyKeysWithoutDroppingTheSavedToken() {
         val prefs = context.getSharedPreferences("leftover-keys", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
-        val store = AccountStore(prefs)
+        val store = AccountStore(AndroidPreferences(prefs))
         store.save(AccountSession().add(BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept"), "a"))
         prefs.edit().putString("token", "token-alpha-kept").putString("owner", "alpha").commit()
         val loaded = store.load()
@@ -115,21 +119,21 @@ class AccountStoreTest {
     fun savedAccountsStaySeparateAfterSignOut() {
         val prefs = context.getSharedPreferences("multi-account", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
-        val store = AccountStore(prefs)
+        val store = AccountStore(AndroidPreferences(prefs))
         val session = AccountSession()
             .add(BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept"), "a")
             .add(BlogSettings(owner = "beta", repo = "notes", token = "token-beta-kept"), "b")
         store.save(session)
-        DraftStore(context, "a").save("n-a", PostDocument(title = "甲的草稿"))
-        DraftStore(context, "b").save("n-b", PostDocument(title = "乙的草稿"))
+        DraftStore(platform, "a").save("n-a", PostDocument(title = "甲的草稿"))
+        DraftStore(platform, "b").save("n-b", PostDocument(title = "乙的草稿"))
 
         store.save(store.load().signOut())
         val signedOut = store.load()
         assertNull(signedOut.active)
         assertEquals("token-alpha-kept", signedOut.accounts.first { it.id == "a" }.settings.token)
         assertEquals("token-beta-kept", signedOut.accounts.first { it.id == "b" }.settings.token)
-        assertEquals(listOf("甲的草稿"), DraftStore(context, "a").list().map { it.document.title })
-        assertEquals(listOf("乙的草稿"), DraftStore(context, "b").list().map { it.document.title })
+        assertEquals(listOf("甲的草稿"), DraftStore(platform, "a").list().map { it.document.title })
+        assertEquals(listOf("乙的草稿"), DraftStore(platform, "b").list().map { it.document.title })
         assertEquals("alpha/blog", signedOut.switchTo("a").active?.settings?.let { "${it.owner}/${it.repo}" })
     }
 
@@ -141,7 +145,7 @@ class AccountStoreTest {
         val alphaImageToken = "image-token-alpha-991"
         val betaImageToken = "image-token-beta-992"
         installAndroidKeyStore()
-        val store = AccountStore(context, "image-host-credentials")
+        val store = AccountStore(platform, "image-host-credentials")
         store.save(
             AccountSession()
                 .add(BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept", imageHost = host(alphaAccess, alphaSecret, alphaImageToken)), "a")
@@ -173,15 +177,15 @@ class AccountStoreTest {
 
     @Test
     fun deletingOneAccountKeepsTheOtherDraftsAndAvatarCache() {
-        DraftStore(context, "a").save("n-a", PostDocument(title = "甲的草稿"))
-        DraftStore(context, "b").save("n-b", PostDocument(title = "乙的草稿"))
-        val cache = AvatarCache(context)
+        DraftStore(platform, "a").save("n-a", PostDocument(title = "甲的草稿"))
+        DraftStore(platform, "b").save("n-b", PostDocument(title = "乙的草稿"))
+        val cache = AvatarCache(platform)
         cache.write("a", byteArrayOf(1, 2, 3))
         cache.write("b", byteArrayOf(4, 5, 6))
-        DraftStore.deleteAccountFiles(context, "a")
+        DraftStore.deleteAccountFiles(platform, "a")
         cache.delete("a")
-        assertTrue(DraftStore(context, "a").list().isEmpty())
-        assertEquals(listOf("乙的草稿"), DraftStore(context, "b").list().map { it.document.title })
+        assertTrue(DraftStore(platform, "a").list().isEmpty())
+        assertEquals(listOf("乙的草稿"), DraftStore(platform, "b").list().map { it.document.title })
         assertNull(cache.read("a"))
         assertArrayEquals(byteArrayOf(4, 5, 6), cache.read("b"))
     }

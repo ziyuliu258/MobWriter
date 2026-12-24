@@ -1,6 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.test.core.app.ApplicationProvider
+import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -54,6 +53,8 @@ import kotlin.math.abs
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
 class FormulaScrollTest {
+    private val platform = FakePlatform()
+
     @get:Rule
     val rule = createComposeRule()
 
@@ -62,25 +63,34 @@ class FormulaScrollTest {
     private val longLatex = (1..48).joinToString("+") { "a" }
 
     @Test
-    fun safetyCapKeepsOrdinaryFormulasAndShrinksOnlyExtremes() {
-        assertEquals(1f, formulaBitmapScale(1600, 120), 0.0001f)
-        assertEquals(1f, formulaBitmapScale(5000, 180), 0.0001f)
-        val wide = formulaBitmapScale(20_000, 160)
-        assertTrue(wide < 1f)
-        assertTrue(20_000 * wide <= FormulaBitmapMaxSide + 1f)
-        assertTrue(20_000 * wide > 1600f)
-        val dense = formulaBitmapScale(10_000, 2_000)
-        assertTrue(dense < 1f)
-        assertTrue(10_000 * dense <= FormulaBitmapMaxSide + 1f)
-        assertTrue(2_000 * dense <= FormulaBitmapMaxSide + 1f)
-        val pixels = (10_000 * dense) * (2_000 * dense)
-        assertTrue(pixels <= FormulaBitmapMaxPixels * 1.05)
+    fun tooLongOrTooDeepFormulaShowsSourceWithoutCrashing() {
+        val tooDeep = "\\sqrt{".repeat(70) + "x" + "}".repeat(70)
+        val tooLong = "a+".repeat(FormulaMaxLength) + "a"
+        assertTrue(formulaTooComplex(tooDeep))
+        assertTrue(formulaTooComplex(tooLong))
+        assertTrue(!formulaTooComplex(longLatex))
+        rule.setContent {
+            ScreenHost(platform) {
+                Column(Modifier.fillMaxSize()) {
+                    FormulaImage(tooDeep, true, rememberFormulaBoard(), style, Modifier.fillMaxWidth())
+                    InlineRich("前文 \$$tooDeep\$ 后文", style, rememberFormulaBoard(), {})
+                    FormulaImage(tooLong, true, rememberFormulaBoard(), style, Modifier.fillMaxWidth())
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText(tooDeep).assertExists()
+        rule.onNodeWithText(tooLong).assertExists()
+        rule.onNodeWithText("前文", substring = true).assertExists()
+        rule.onAllNodesWithContentDescription(tooDeep, useUnmergedTree = true).fetchSemanticsNodes().let {
+            assertTrue(it.isEmpty())
+        }
     }
 
     @Test
     fun longBlockStaysReadableAndScrollsFromTheLeft() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 Column(Modifier.fillMaxSize()) {
                     FormulaImage(shortLatex, true, rememberFormulaBoard(), style, Modifier.fillMaxWidth().testTag("short"))
                     FormulaImage(longLatex, true, rememberFormulaBoard(), style, Modifier.fillMaxWidth().testTag("long"))
@@ -117,7 +127,7 @@ class FormulaScrollTest {
     @Test
     fun overflowScrollStopsAtBothEnds() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 FormulaImage(longLatex, true, rememberFormulaBoard(), style, Modifier.fillMaxWidth().testTag("long"))
             }
         }
@@ -150,7 +160,7 @@ class FormulaScrollTest {
     @Test
     fun longInlineFormulaTakesItsOwnLineAndDoesNotDragTheParagraph() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 Column(Modifier.fillMaxWidth().testTag("paragraph")) {
                     InlineRich("前文 \$$longLatex\$ 后文", style, rememberFormulaBoard(), {})
                 }
@@ -180,7 +190,7 @@ class FormulaScrollTest {
     @Test
     fun shortInlineFormulaStaysOnTheLineWithoutAScroller() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 InlineRich("前文 \$$shortLatex\$ 后文", style, rememberFormulaBoard(), {})
             }
         }
@@ -197,7 +207,7 @@ class FormulaScrollTest {
     @Test
     fun quoteListAndHeadingScrollOnlyWhenTheFormulaOverflows() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 Column(Modifier.fillMaxWidth()) {
                     QuoteFrame {
                         InlineRich("引：\$\\pi_0\$ 然后 \$$longLatex\$", style, rememberFormulaBoard(), {})
@@ -231,7 +241,7 @@ class FormulaScrollTest {
     fun verticalSwipeOnAnOverflowFormulaStillScrollsTheArticle() {
         val listState = LazyListState()
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("article")) {
                     item { Text("顶部", modifier = Modifier.testTag("top")) }
                     item {
@@ -271,8 +281,7 @@ class FormulaScrollTest {
 
     @Test
     fun editorSwipeDoesNotOpenFormulaSourceButTapDoes() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val drafts = DraftStore(context)
+        val drafts = DraftStore(platform)
         val key = "n-formula-scroll"
         drafts.save(
             key,
@@ -287,7 +296,7 @@ class FormulaScrollTest {
         val blog = sampleBlog()
         val viewModel = EditorViewModel(blog, drafts, key, remotePath = null)
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 EditorScreen(viewModel, blog, emptyList(), emptyList(), {}, {})
             }
         }
@@ -306,15 +315,14 @@ class FormulaScrollTest {
 
     @Test
     fun readingModePansOverflowFormulaWithoutEnteringSource() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val drafts = DraftStore(context)
+        val drafts = DraftStore(platform)
         val key = "n-formula-read"
         drafts.save(key, PostDocument(title = "阅读", blocks = listOf(Block.Math(longLatex), Block.Quote("引：\$\\pi_0\$"))))
         val blog = sampleBlog()
         val viewModel = EditorViewModel(blog, drafts, key, remotePath = null)
         viewModel.mode = WriteMode.Reading
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 EditorScreen(viewModel, blog, emptyList(), emptyList(), {}, {})
             }
         }
@@ -333,9 +341,10 @@ class FormulaScrollTest {
 
     private fun sampleBlog(): BlogService = BlogService(
         GitHubClient(object : HttpTransport {
-            override fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
+            override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
         }, "token"),
         BlogSettings(owner = "example-owner", repo = "example-app", token = "token"),
+        readLocal = { error("这个测试没有本地图片") },
     )
 
     private fun waitForFormula(latex: String) {

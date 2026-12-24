@@ -1,12 +1,11 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
+import dev.mobwriter.app.data.FakePlatform
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.test.core.app.ApplicationProvider
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -22,25 +21,24 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import java.net.URLDecoder
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
 class EditorMdxActionTest {
+    private val platform = FakePlatform()
+
     @get:Rule
     val rule = createComposeRule()
 
     @Test
     fun astroMenuSavesANewPostAsMdx() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val writes = mutableListOf<String>()
         val blog = blog(SiteEngine.Astro, "src/content/blog", writes)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "astro-mdx"), "new-astro", null)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "astro-mdx"), "new-astro", null)
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 EditorScreen(viewModel, blog, emptyList(), emptyList(), onBack = {}, onPickImage = {})
             }
         }
@@ -55,12 +53,10 @@ class EditorMdxActionTest {
 
     @Test
     fun hexoMenuHasNoMdxSaveAction() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val blog = blog(SiteEngine.Hexo, "source/_posts", mutableListOf())
-        val viewModel = EditorViewModel(blog, DraftStore(context, "hexo-md"), "new-hexo", null)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "hexo-md"), "new-hexo", null)
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 EditorScreen(viewModel, blog, emptyList(), emptyList(), onBack = {}, onPickImage = {})
             }
         }
@@ -90,6 +86,7 @@ class EditorMdxActionTest {
                 token = "token",
                 autoBuild = false,
             ),
+            readLocal = { error("这个测试没有本地图片") },
         )
     }
 

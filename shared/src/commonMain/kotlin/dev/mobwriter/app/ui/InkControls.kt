@@ -14,7 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -124,7 +125,8 @@ internal fun InkBottomSheet(
     allowDismiss: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val maxHeight = with(LocalDensity.current) { (windowHeight * 0.78f).toDp() }
     WindowBottomSheet(
         show = show,
         title = title,

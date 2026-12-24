@@ -1,16 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.content.ContentValues
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas as BitmapCanvas
-import android.graphics.Paint
-import android.graphics.RectF
-import android.os.Environment
-import android.provider.MediaStore
-import android.webkit.MimeTypeMap
-import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,40 +37,51 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.Canvas as BitmapCanvas
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.graphics.createBitmap
-import androidx.core.view.WindowCompat
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.net.PublicUrls
-import kotlinx.coroutines.Dispatchers
+import dev.mobwriter.app.platform.ImageCodec
+import dev.mobwriter.app.platform.LocalPlatform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import java.io.OutputStream
+import kotlin.math.roundToInt
+import kotlin.time.Clock
 
-internal data class DecodedEditorImage(val bitmap: Bitmap, val aspectRatio: Float, val mimeType: String)
+internal data class DecodedEditorImage(val bitmap: ImageBitmap, val aspectRatio: Float, val mimeType: String)
+
+/** 查看器弹层铺满屏幕；Android 上还要让内容伸到系统栏下面。 */
+internal expect fun viewerDialogProperties(): DialogProperties
+
+/** 查看器顶上要让开的高度：桌面自绘标题栏那一条归系统处理点击，按钮不能压在上面。 */
+internal expect val viewerTopInset: Dp
+
+/** 保存成功的提示，各端存的位置不一样。 */
+internal expect val savedImageMessage: String
 
 internal data class EditorImageSelection(
     val source: EditorImageSource,
@@ -123,7 +123,7 @@ internal fun EditorImageFigure(
             )
         } else {
             Image(
-                bitmap = remember(decoded) { decoded.bitmap.asImageBitmap() },
+                bitmap = decoded.bitmap,
                 contentDescription = image.alt.ifBlank { "图片" },
                 modifier = Modifier.widthIn(max = 440.dp * decoded.aspectRatio)
                     .aspectRatio(decoded.aspectRatio)
@@ -177,35 +177,27 @@ internal fun EditorImageViewer(
     }
     val viewportCenter = Offset(viewport.width / 2f, viewport.height / 2f)
     var transform by remember(fitted, viewport) { mutableStateOf(ImageTransform()) }
-    val context = LocalContext.current.applicationContext
+    val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
 
-    fun save(fileName: String, mimeType: String, write: (OutputStream) -> Unit) {
+    fun save(fileName: String, mimeType: String, bytes: () -> ByteArray?) {
         saving = true
         scope.launch {
-            val success = withContext(Dispatchers.IO) {
-                runCatching { saveToGallery(context, fileName, mimeType, write) }.isSuccess
+            val success = withContext(IoDispatcher) {
+                runCatching { platform.saveImage(fileName, mimeType, checkNotNull(bytes())) }.isSuccess
             }
             saving = false
-            Toast.makeText(context, if (success) "已保存到相册" else "保存失败，请重试", Toast.LENGTH_SHORT).show()
+            platform.toast(if (success) savedImageMessage else "保存失败，请重试")
         }
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = viewerDialogProperties(),
     ) {
-        val view = LocalView.current
-        SideEffect {
-            (view.parent as? DialogWindowProvider)?.window?.let { window ->
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = false
-                    isAppearanceLightNavigationBars = false
-                }
-            }
-        }
-        Column(Modifier.fillMaxSize().background(ViewerBackground).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        platform.SystemBars(lightBackground = false)
+        Column(Modifier.fillMaxSize().background(ViewerBackground).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = viewerTopInset)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,23 +210,15 @@ internal fun EditorImageViewer(
                     ViewerButton("保存当前画面", enabled = !saving && viewport != IntSize.Zero, onClick = {
                         val size = viewport
                         val visible = transform
-                        save("MobWriter-view-${System.currentTimeMillis()}.png", "image/png") { output ->
-                            val capture = createBitmap(size.width, size.height)
-                            try {
-                                val canvas = BitmapCanvas(capture)
-                                canvas.drawColor(ViewerBackground.toArgb())
-                                canvas.drawViewerImage(image.bitmap, fitted, viewportCenter, visible)
-                                check(capture.compress(Bitmap.CompressFormat.PNG, 100, output))
-                            } finally {
-                                capture.recycle()
-                            }
+                        save("MobWriter-view-${Clock.System.now().toEpochMilliseconds()}.png", "image/png") {
+                            platform.images.encodePng(capture(image.bitmap, size, fitted, viewportCenter, visible))
                         }
                     }) { Icon(Icons.Outlined.Screenshot, "保存当前画面") }
                     val bytes = detail?.original
                     ViewerButton("保存原图", enabled = !saving && bytes != null, onClick = {
                         if (bytes != null) {
-                            val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(image.mimeType) ?: "img"
-                            save("MobWriter-${System.currentTimeMillis()}.$extension", image.mimeType) { it.write(bytes) }
+                            val extension = extensionFor(image.mimeType)
+                            save("MobWriter-${Clock.System.now().toEpochMilliseconds()}.$extension", image.mimeType) { bytes }
                         }
                     }) { Icon(Icons.Outlined.SaveAlt, "保存原图") }
                 }
@@ -255,7 +239,15 @@ internal fun EditorImageViewer(
                         })
                     },
             ) {
-                drawIntoCanvas { it.nativeCanvas.drawViewerImage(image.bitmap, fitted, viewportCenter, transform) }
+                val bounds = imageBounds(fitted, viewportCenter, transform)
+                if (bounds.width > 0f && bounds.height > 0f) {
+                    withTransform({
+                        translate(bounds.left, bounds.top)
+                        scale(bounds.width / image.bitmap.width, bounds.height / image.bitmap.height, pivot = Offset.Zero)
+                    }) {
+                        drawImage(image.bitmap)
+                    }
+                }
             }
         }
     }
@@ -276,45 +268,43 @@ private data class ImageTransform(val scale: Float = 1f, val offset: Offset = Of
     }
 }
 
-private val ViewerImagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-private fun BitmapCanvas.drawViewerImage(bitmap: Bitmap, fitted: Size, center: Offset, transform: ImageTransform) {
+/** 缩放、拖动之后图片在查看区里占的矩形。 */
+private fun imageBounds(fitted: Size, center: Offset, transform: ImageTransform): Rect {
     val position = center + transform.offset
     val halfWidth = fitted.width * transform.scale / 2f
     val halfHeight = fitted.height * transform.scale / 2f
-    drawBitmap(bitmap, null, RectF(position.x - halfWidth, position.y - halfHeight, position.x + halfWidth, position.y + halfHeight), ViewerImagePaint)
+    return Rect(position.x - halfWidth, position.y - halfHeight, position.x + halfWidth, position.y + halfHeight)
 }
 
-internal fun decodeImage(bytes: ByteArray, maxSide: Int): DecodedEditorImage? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    val mimeType = bounds.outMimeType ?: return null
-    val width = bounds.outWidth
-    val height = bounds.outHeight
-    if (width <= 0 || height <= 0) return null
-    var sample = 1
-    while (maxOf(width, height) / sample > maxSide || (width / sample).toLong() * (height / sample) > 8_000_000L) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-    return DecodedEditorImage(bitmap, width.toFloat() / height, mimeType)
+/** 把查看区现在的样子画进一张和它一样大的图。 */
+private fun capture(image: ImageBitmap, size: IntSize, fitted: Size, center: Offset, transform: ImageTransform): ImageBitmap {
+    val target = ImageBitmap(size.width, size.height)
+    val canvas = BitmapCanvas(target)
+    canvas.drawRect(Rect(0f, 0f, size.width.toFloat(), size.height.toFloat()), Paint().apply { color = ViewerBackground })
+    val bounds = imageBounds(fitted, center, transform)
+    canvas.drawImageRect(
+        image = image,
+        dstOffset = IntOffset(bounds.left.roundToInt(), bounds.top.roundToInt()),
+        dstSize = IntSize(bounds.width.roundToInt(), bounds.height.roundToInt()),
+        paint = Paint().apply { filterQuality = FilterQuality.Low },
+    )
+    return target
 }
 
-private fun saveToGallery(context: Context, fileName: String, mimeType: String, write: (OutputStream) -> Unit) {
-    val resolver = context.contentResolver
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MobWriter")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
-    }
-    val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
-    try {
-        checkNotNull(resolver.openOutputStream(uri)).use(write)
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        check(resolver.update(uri, values, null, null) == 1)
-    } catch (error: Exception) {
-        runCatching { resolver.delete(uri, null, null) }
-        throw error
-    }
+private fun extensionFor(mimeType: String): String = when (mimeType) {
+    "image/jpeg" -> "jpg"
+    "image/png" -> "png"
+    "image/webp" -> "webp"
+    "image/gif" -> "gif"
+    "image/bmp", "image/x-ms-bmp" -> "bmp"
+    "image/heic" -> "heic"
+    "image/heif" -> "heif"
+    "image/avif" -> "avif"
+    "image/x-icon" -> "ico"
+    else -> "img"
+}
+
+internal fun decodeImage(images: ImageCodec, bytes: ByteArray, maxSide: Int): DecodedEditorImage? {
+    val decoded = images.decode(bytes, maxEdge = maxSide, maxPixels = 8_000_000L) ?: return null
+    return DecodedEditorImage(decoded.bitmap, decoded.width.toFloat() / decoded.height, decoded.mimeType)
 }

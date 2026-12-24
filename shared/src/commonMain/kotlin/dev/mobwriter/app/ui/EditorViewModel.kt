@@ -8,6 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import dev.mobwriter.app.core.IoDispatcher
+import dev.mobwriter.app.core.blog.BlogTime
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.blog.ImageHosts
@@ -34,7 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.time.ZonedDateTime
+import kotlin.reflect.KClass
 
 data class EditorBlock(val id: Long, val block: Block)
 
@@ -134,10 +137,24 @@ class EditorViewModel(
     private val rememberedHeading = mutableMapOf<Long, Int>()
 
     init {
+        loadSession()
+    }
+
+    /** 上次点了「不保存」之后又打开同一篇：按磁盘和线上的版本重新读，恢复自动保存。 */
+    fun reviveIfDiscarded() {
+        if (!discarded) return
+        discarded = false
+        loading = true
+        error = null
+        fromLocal = false
+        loadSession()
+    }
+
+    private fun loadSession() {
         viewModelScope.launch {
             if (privateDraft != null) {
                 try {
-                    val loaded = withContext(Dispatchers.IO) { privateDraft.load() }
+                    val loaded = withContext(IoDispatcher) { privateDraft.load() }
                     if (loaded == null) {
                         error = "找不到这篇文稿"
                     } else {
@@ -151,6 +168,8 @@ class EditorViewModel(
                         openedFromLocal = true
                         bind(doc)
                     }
+                } catch (exception: CancellationException) {
+                    throw exception
                 } catch (exception: Exception) {
                     error = exception.message ?: "打不开这篇文稿"
                 } finally {
@@ -173,8 +192,10 @@ class EditorViewModel(
                 return@launch
             }
             try {
-                val document = withContext(Dispatchers.IO) { blog.load(remotePath) }
+                val document = withContext(IoDispatcher) { blog.load(remotePath) }
                 bind(document)
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 error = exception.message ?: "打不开这篇文章"
             } finally {
@@ -188,11 +209,13 @@ class EditorViewModel(
         viewModelScope.launch {
             loading = true
             try {
-                val document = withContext(Dispatchers.IO) { blog.load(target) }
+                val document = withContext(IoDispatcher) { blog.load(target) }
                 openedFromLocal = false
                 bind(document)
                 fromLocal = false
                 drafts.delete(draftKey)
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 notice = Notice("没有读到线上版本", exception.message ?: "请稍后再试")
             } finally {
@@ -508,7 +531,7 @@ class EditorViewModel(
         cancelPendingPersist()
         val base = baselineDocument
         persistLock.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(IoDispatcher) {
                 when {
                     privateDraft != null && base != null -> privateDraft.save(base.title, PostCodec.render(base))
                     privateDraft != null -> Unit
@@ -535,7 +558,7 @@ class EditorViewModel(
                 if (discarded) {
                     false
                 } else {
-                    withContext(Dispatchers.IO) { target.save(finalTitle, markdown) }
+                    withContext(IoDispatcher) { target.save(finalTitle, markdown) }
                     true
                 }
             }
@@ -577,7 +600,7 @@ class EditorViewModel(
                     notice = Notice("草稿已存到手机", "下次打开这篇文章可以继续写。")
                     return@launch
                 }
-                val report = withContext(Dispatchers.IO) {
+                val report = withContext(IoDispatcher) {
                     blog.publish(toDocument(), asDraft = true, retainOriginal = true)
                 }
                 val draftsDir = HexoPaths.draftsDirectory(blog.settings.postsPath)
@@ -606,7 +629,7 @@ class EditorViewModel(
     /** 选好将来的北京时间后，先弹出确认，确认前不提交。 */
     fun prepareSchedule(dateField: String, timeField: String) {
         val parsed = PublishSchedule.fromFields(dateField, timeField)
-        if (parsed == null || !parsed.isAfter(ZonedDateTime.now(PublishSchedule.zone))) {
+        if (parsed == null || !parsed.isAfter(PublishSchedule.now())) {
             notice = Notice("要选将来的时间", "定时发布要晚于现在的北京时间。")
             return
         }
@@ -652,12 +675,12 @@ class EditorViewModel(
             try {
                 syncSource()
                 val current = toDocument()
-                val report = withContext(Dispatchers.IO) { blog.cancelSchedule(current) }
+                val report = withContext(IoDispatcher) { blog.cancelSchedule(current) }
                 path = report.path
                 sha = report.sha
                 val saved = current.copy(path = report.path, sha = report.sha)
                 val storedKey = DraftStore.keyForRemote(report.path)
-                withContext(Dispatchers.IO) {
+                withContext(IoDispatcher) {
                     drafts.save(storedKey, saved)
                     if (draftKey != storedKey) drafts.delete(draftKey)
                 }
@@ -696,7 +719,7 @@ class EditorViewModel(
             try {
                 val document = toDocument()
                 date = document.date
-                val report = withContext(Dispatchers.IO) {
+                val report = withContext(IoDispatcher) {
                     blog.publish(document, asDraft, asMdx = writeMdx, scheduled = scheduled)
                 }
                 path = report.path
@@ -731,12 +754,12 @@ class EditorViewModel(
         stageSchedule(parsed, reschedule = scheduledPost)
     }
 
-    private fun stageSchedule(parsed: ZonedDateTime, reschedule: Boolean) {
+    private fun stageSchedule(parsed: BlogTime, reschedule: Boolean) {
         viewModelScope.launch {
             busy = "正在确认排期"
             try {
                 val label = PublishSchedule.display(parsed)
-                val body = withContext(Dispatchers.IO) { blog.scheduleConfirmation(label) }
+                val body = withContext(IoDispatcher) { blog.scheduleConfirmation(label) }
                 busy = null
                 scheduleGate = ScheduleGate.Confirm(
                     frontMatterDate = PublishSchedule.format(parsed, engine),
@@ -971,7 +994,7 @@ class EditorViewModel(
         val document = toDocument()
         val privateTitle = title.trim()
         val markdown = if (privateDraft != null) manuscriptMarkdown() else null
-        withContext(Dispatchers.IO) {
+        withContext(IoDispatcher) {
             currentCoroutineContext().ensureActive()
             if (privateDraft != null) {
                 privateDraft.save(privateTitle, checkNotNull(markdown))
@@ -1097,6 +1120,6 @@ class EditorViewModelFactory(
     private val privateDraft: PrivateManuscriptBinding? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+    override fun <T : ViewModel> create(modelClass: KClass<T>, extras: CreationExtras): T =
         EditorViewModel(blog, drafts, draftKey, remotePath, privateDraft) as T
 }

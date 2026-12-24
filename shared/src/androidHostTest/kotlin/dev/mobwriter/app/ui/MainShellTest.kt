@@ -4,7 +4,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasScrollAction
-import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
@@ -20,7 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.test.core.app.ApplicationProvider
+import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -44,6 +43,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
 class MainShellTest {
+    private val platform = FakePlatform()
+
     @get:Rule
     val rule = createComposeRule()
 
@@ -52,7 +53,7 @@ class MainShellTest {
         val tab = mutableStateOf(MainTab.Home)
         rule.setContent {
             val current by tab
-            MobWriterTheme {
+            ScreenHost(platform) {
                 MainNavigationBar(current) { tab.value = it }
             }
         }
@@ -70,7 +71,7 @@ class MainShellTest {
         var account = false
         var look = false
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 MeScreen(onOpenAccount = { account = true }, onOpenAppearance = { look = true }) {
                     MainNavigationBar(MainTab.Me) {}
                 }
@@ -98,7 +99,7 @@ class MainShellTest {
     @Test
     fun accountFormShowsEveryRepositoryField() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(owner = "example-owner", repo = "example-app", token = "token"),
                     onSave = {},
@@ -141,7 +142,7 @@ class MainShellTest {
     @Test
     fun addAccountOpensTheFormWithoutTheUpdateRow() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(),
                     onSave = {},
@@ -170,7 +171,7 @@ class MainShellTest {
     fun accountFormSavesTheChosenImageTier() {
         var saved: BlogSettings? = null
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(
                         owner = "example-owner",
@@ -202,7 +203,7 @@ class MainShellTest {
     fun imageHostFieldsFollowTheChosenStoreAndHideSecrets() {
         var saved: BlogSettings? = null
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(
                         owner = "example-owner",
@@ -255,7 +256,7 @@ class MainShellTest {
     fun githubImageHostKeepsASeparateTokenAndWarnsAboutDelay() {
         var saved: BlogSettings? = null
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(
                         owner = "example-owner",
@@ -288,17 +289,17 @@ class MainShellTest {
 
     @Test
     fun homeKeepsTheArticleListDraftsAndWriter() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val drafts = DraftStore(context)
+        val drafts = DraftStore(platform)
         drafts.save("n-local", PostDocument(title = "未完成的草稿"))
         var writing = false
         var openedDraft = false
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 PostListScreen(
                     blog = BlogService(
                         GitHubClient(EmptyDirectory(), "token"),
                         BlogSettings(owner = "example-owner", repo = "example-app", token = "token"),
+                        readLocal = { error("这个测试没有本地图片") },
                     ),
                     drafts = drafts,
                     onOpen = {},
@@ -324,8 +325,7 @@ class MainShellTest {
 
     @Test
     fun articleTagsCombineAndCanBeRemovedOrCleared() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val drafts = DraftStore(context, "tag-test")
+        val drafts = DraftStore(platform, "tag-test")
         val settings = BlogSettings(owner = "example-owner", repo = "example-app", token = "token")
         val first = PostSummary("source/_posts/first.md", "first-sha", "图像笔记", "2025-11-20", listOf("渲染", "图像"), emptyList())
         val second = PostSummary("source/_posts/second.md", "second-sha", "渲染笔记", "2025-11-19", listOf("渲染"), emptyList())
@@ -334,9 +334,13 @@ class MainShellTest {
         val entries = posts.joinToString(",", "[", "]") {
             """{"name":"${it.path.substringAfterLast('/')}","type":"file","path":"${it.path}","sha":"${it.sha}"}"""
         }
-        val blog = BlogService(GitHubClient({ HttpResponse(200, entries.toByteArray()) }, "token"), settings)
+        val blog = BlogService(
+            GitHubClient({ HttpResponse(200, entries.toByteArray()) }, "token"),
+            settings,
+            readLocal = { error("这个测试没有本地图片") },
+        )
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 PostListScreen(blog, drafts, onOpen = {}, onSearch = {}, onNew = {}, onOpenDraft = {}, bottomBar = {})
             }
         }
@@ -357,5 +361,5 @@ class MainShellTest {
 }
 
 private class EmptyDirectory : HttpTransport {
-    override fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
+    override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
 }

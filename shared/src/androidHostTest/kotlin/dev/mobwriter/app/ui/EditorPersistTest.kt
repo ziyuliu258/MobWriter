@@ -2,7 +2,7 @@ package dev.mobwriter.app.ui
 
 import android.os.Looper
 import androidx.lifecycle.viewModelScope
-import androidx.test.core.app.ApplicationProvider
+import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpResponse
@@ -24,19 +24,18 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class EditorPersistTest {
+    private val platform = FakePlatform()
+
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @Test
     fun saveNowWaitsUntilTheDraftFileIsWritten() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
-        val drafts = DraftStore(context, "persist-now")
+        val drafts = DraftStore(platform, "persist-now")
         val vm = EditorViewModel(blog(), drafts, "k-now", null)
         pumpUntil { !vm.loading }
         vm.title = "立刻保存"
@@ -66,7 +65,7 @@ class EditorPersistTest {
             sync = { true },
             labelAsDraft = false,
         )
-        val vm = EditorViewModel(blog(), DraftStore(ApplicationProvider.getApplicationContext(), "persist-discard"), "m-1", null, binding)
+        val vm = EditorViewModel(blog(), DraftStore(platform, "persist-discard"), "m-1", null, binding)
         pumpUntil { !vm.loading }
         assertEquals("原标题", vm.title)
         vm.title = "新标题"
@@ -92,9 +91,7 @@ class EditorPersistTest {
 
     @Test
     fun discardBeforeTheDebounceDeletesANewDraft() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
-        val drafts = DraftStore(context, "persist-delete")
+        val drafts = DraftStore(platform, "persist-delete")
         val vm = EditorViewModel(blog(), drafts, "k-delete", null)
         pumpUntil { !vm.loading }
         vm.title = "来不及写下"
@@ -111,9 +108,7 @@ class EditorPersistTest {
 
     @Test
     fun saveNowAfterDiscardDoesNotRecreateADeletedDraft() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
-        val drafts = DraftStore(context, "persist-discard-save")
+        val drafts = DraftStore(platform, "persist-discard-save")
         val vm = EditorViewModel(blog(), drafts, "k-discard-save", null)
         pumpUntil { !vm.loading }
         vm.title = "不该留下"
@@ -289,7 +284,7 @@ class EditorPersistTest {
         )
         return EditorViewModel(
             blog(),
-            DraftStore(ApplicationProvider.getApplicationContext(), accountId),
+            DraftStore(platform, accountId),
             "m-1",
             null,
             binding,
@@ -299,6 +294,7 @@ class EditorPersistTest {
     private fun blog() = BlogService(
         GitHubClient({ HttpResponse(200, byteArrayOf()) }, ""),
         BlogSettings(),
+        readLocal = { error("这个测试没有本地图片") },
     )
 
     private fun pumpUntil(ready: () -> Boolean) {

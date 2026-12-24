@@ -1,10 +1,14 @@
 package dev.mobwriter.app.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.graphics.createBitmap
 import androidx.exifinterface.media.ExifInterface
+import androidx.test.core.app.ApplicationProvider
 import dev.mobwriter.app.core.model.ImageCompressTier
+import dev.mobwriter.app.platform.AndroidPlatform
+import dev.mobwriter.app.platform.BuildInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +31,9 @@ import java.io.FileOutputStream
 class ImageIntakeTest {
     @get:Rule
     val temporary = TemporaryFolder()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val platform = AndroidPlatform(context, BuildInfo("", "", 1, "1.0.0"))
 
     @Test
     fun summaryReportsBeforeAndAfterSizes() {
@@ -52,11 +59,11 @@ class ImageIntakeTest {
     fun undecodableBytesAreRejectedAndNeverWritten() {
         val marker = "GPS-SECRET-MARKER".toByteArray()
         val bytes = marker + byteArrayOf(1, 2, 3, 4)
-        val result = ImageIntake.write(temporary.root, bytes)
+        val result = ImageIntake.save(platform, bytes)
         assertTrue(result is ImageIntake.SaveResult.Rejected)
         assertEquals(ImageIntake.UNDECODABLE_MESSAGE, (result as ImageIntake.SaveResult.Rejected).message)
-        assertEquals(0, temporary.root.list()?.size ?: 0)
-        assertFalse(directoryContains(temporary.root, marker))
+        assertEquals(0, File(context.filesDir, "images").list()?.size ?: 0)
+        assertFalse(directoryContains(context.filesDir, marker))
     }
 
     @Test
@@ -141,7 +148,7 @@ class ImageIntakeTest {
         bytes: ByteArray,
         tier: ImageCompressTier = ImageCompressTier.Standard,
     ): ImageIntake.SavedImage {
-        val result = ImageIntake.write(temporary.root, bytes, tier)
+        val result = ImageIntake.save(platform, bytes, tier)
         assertTrue(result is ImageIntake.SaveResult.Saved)
         return (result as ImageIntake.SaveResult.Saved).image
     }

@@ -23,6 +23,11 @@ targets:
         UILaunchScreen: {}
         # Compose 在 ProMotion 屏上按 120 Hz 刷新需要这一项。
         CADisableMinimumFrameDurationOnPhone: true
+        NSPhotoLibraryAddUsageDescription: 保存文章里的图片到相册时需要这项权限。
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.mobwriter.app.oauth
+            CFBundleURLSchemes:
+              - mobwriter
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mobwriter.app

@@ -37,7 +37,10 @@ val hasReleaseKey = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAli
 
 android {
     namespace = "dev.mobwriter.app"
-    compileSdk = 37
+    // Compose 1.13 要求不低于 37.1。只决定用哪套 SDK 编译，不影响能装的系统版本。
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.mobwriter.app"

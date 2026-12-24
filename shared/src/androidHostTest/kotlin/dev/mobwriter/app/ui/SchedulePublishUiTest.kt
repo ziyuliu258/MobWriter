@@ -1,6 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -9,7 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
-import androidx.test.core.app.ApplicationProvider
+import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.github.GitHubClient
@@ -32,9 +31,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import java.net.URLDecoder
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Base64
 
@@ -42,16 +41,16 @@ import java.util.Base64
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
 class SchedulePublishUiTest {
+    private val platform = FakePlatform()
+
     @get:Rule
     val rule = createComposeRule()
 
     @Test
     fun immediatePublishDoesNotAskAndBlankDateIsWrittenAsNow() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val transport = RepoTransport()
         val blog = blog(transport)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "immediate"), "new-now", null)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "immediate"), "new-now", null)
         showEditor(viewModel, blog)
         rule.runOnIdle {
             viewModel.title = "马上发表"
@@ -70,11 +69,9 @@ class SchedulePublishUiTest {
 
     @Test
     fun articleInfoEditsTheDateAndImmediatePublishKeepsIt() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val transport = RepoTransport()
         val blog = blog(transport)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "date-edit"), "new-date", null)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "date-edit"), "new-date", null)
         showEditor(viewModel, blog)
         rule.runOnIdle { viewModel.title = "改过日期" }
         rule.onNodeWithContentDescription("更多").performClick()
@@ -90,18 +87,16 @@ class SchedulePublishUiTest {
 
     @Test
     fun schedulePublishesOnlyAfterConfirmation() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val transport = RepoTransport()
         val blog = blog(transport)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "schedule"), "new-schedule", null)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "schedule"), "new-schedule", null)
         showEditor(viewModel, blog)
         rule.runOnIdle { viewModel.title = "新文章" }
         rule.onNodeWithContentDescription("更多").performClick()
         rule.onNodeWithText("定时发布").performClick()
-        val today = LocalDate.now(PublishSchedule.zone).toString()
+        val today = LocalDate.now(BeijingZone).toString()
         rule.onNodeWithText(today).performTextReplacement("2099-06-01")
-        val clock = ZonedDateTime.now(PublishSchedule.zone).let { "%02d:%02d".format(it.hour, it.minute) }
+        val clock = ZonedDateTime.now(BeijingZone).let { "%02d:%02d".format(it.hour, it.minute) }
         rule.onNodeWithText(clock).performTextReplacement("08:30")
         rule.onNodeWithText("下一步").performClick()
         rule.waitUntil(timeoutMillis = 5_000) {
@@ -125,11 +120,9 @@ class SchedulePublishUiTest {
     @Test
     fun immediatePublishOfAScheduledPostNeedsItsOwnConfirmation() {
         val path = "source/_posts/等到那天.md"
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val transport = RepoTransport(mapOf(path to markdown("等到那天", "2099-01-02 08:30:00")))
         val blog = blog(transport)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "publish-now"), DraftStore.keyForRemote(path), path)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "publish-now"), DraftStore.keyForRemote(path), path)
         showEditor(viewModel, blog)
         rule.onNodeWithContentDescription("更多").performClick()
         rule.onNodeWithText("立即发布").performClick()
@@ -146,11 +139,9 @@ class SchedulePublishUiTest {
     @Test
     fun cancelScheduleFromTheEditorMovesThePostToDrafts() {
         val path = "source/_posts/等到那天.md"
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val transport = RepoTransport(mapOf(path to markdown("等到那天", "2099-01-02 08:30:00")))
         val blog = blog(transport)
-        val viewModel = EditorViewModel(blog, DraftStore(context, "cancel"), DraftStore.keyForRemote(path), path)
+        val viewModel = EditorViewModel(blog, DraftStore(platform, "cancel"), DraftStore.keyForRemote(path), path)
         showEditor(viewModel, blog)
         rule.onNodeWithContentDescription("更多").performClick()
         rule.onNodeWithText("取消排期").performClick()
@@ -166,8 +157,6 @@ class SchedulePublishUiTest {
 
     @Test
     fun homeListsScheduledPostsAndCanRescheduleCancelOrPublishNow() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        File(context.filesDir, "drafts").deleteRecursively()
         val later = "source/_posts/等到那天.md"
         val live = "source/_posts/已经发布.md"
         val transport = RepoTransport(
@@ -177,9 +166,9 @@ class SchedulePublishUiTest {
             ),
         )
         val blog = blog(transport)
-        val drafts = DraftStore(context, "home-schedule")
+        val drafts = DraftStore(platform, "home-schedule")
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 PostListScreen(
                     blog = blog,
                     drafts = drafts,
@@ -231,7 +220,7 @@ class SchedulePublishUiTest {
 
     private fun showEditor(viewModel: EditorViewModel, blog: BlogService) {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 EditorScreen(viewModel, blog, emptyList(), emptyList(), onBack = {}, onPickImage = {})
             }
         }
@@ -249,10 +238,13 @@ class SchedulePublishUiTest {
             token = "token",
             autoBuild = false,
         ),
+        readLocal = { error("这个测试没有本地图片") },
     )
 
     private fun markdown(title: String, date: String) = "---\ntitle: $title\ndate: $date\n---\n正文\n"
 }
+
+private val BeijingZone: ZoneId = ZoneId.of("Asia/Shanghai")
 
 private class RepoTransport(initial: Map<String, String> = emptyMap()) : HttpTransport {
     val writes = mutableListOf<String>()
@@ -261,7 +253,7 @@ private class RepoTransport(initial: Map<String, String> = emptyMap()) : HttpTra
     private val files = initial.toMutableMap()
     private val shas = initial.keys.associateWith { "sha" }.toMutableMap()
 
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         val path = URLDecoder.decode(request.url.substringAfter("/contents/").substringBefore("?"), Charsets.UTF_8)
         return when (request.method) {
             "PUT" -> {

@@ -1,8 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,15 +21,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -41,6 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.model.Appearance
 import dev.mobwriter.app.core.model.DisplayMode
 import dev.mobwriter.app.core.model.BackgroundChoice
@@ -49,6 +46,12 @@ import dev.mobwriter.app.core.model.FontScale
 import dev.mobwriter.app.core.model.Palette
 import dev.mobwriter.app.core.model.PaletteChoice
 import dev.mobwriter.app.data.BackgroundImageStore
+import dev.mobwriter.app.data.ImageIntake
+import dev.mobwriter.app.platform.LocalPlatform
+import dev.mobwriter.app.platform.PickKind
+import dev.mobwriter.app.platform.PickedContent
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPicker
@@ -139,7 +142,7 @@ private fun FontScaleControl(
 private fun PaletteControl(selected: PaletteChoice, onSelect: (PaletteChoice) -> Unit) {
     var customOpen by remember { mutableStateOf(false) }
     Text(
-        "当前 ${selected.label}" + (selected.customAccent?.let { "  #%06X".format(it) } ?: ""),
+        "当前 ${selected.label}" + (selected.customAccent?.let { "  #" + it.toString(16).uppercase().padStart(6, '0') } ?: ""),
         color = Cinnabar,
         style = MiuixTheme.textStyles.footnote1,
         modifier = Modifier.padding(bottom = 8.dp),
@@ -244,17 +247,22 @@ private fun CustomColorDialog(initial: Int, onDismiss: () -> Unit, onPick: (Int)
 
 @Composable
 private fun BackgroundControl(selected: BackgroundChoice, onSelect: (BackgroundChoice) -> Unit) {
-    val context = LocalContext.current
-    val store = remember { BackgroundImageStore(context) }
+    val platform = LocalPlatform.current
+    val store = remember { BackgroundImageStore(platform) }
+    val scope = rememberCoroutineScope()
     var failed by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val imported = store.importFrom(uri)
-        if (imported == null) {
-            failed = true
-        } else {
-            failed = false
-            onSelect(imported)
+    val pick = platform.rememberFilePicker(PickKind.Image) { picked ->
+        scope.launch {
+            val imported = withContext(IoDispatcher) {
+                val content = picked.read(ImageIntake.MAX_IMAGE_BYTES)
+                if (content is PickedContent.Ready) runCatching { store.import(content.bytes) }.getOrNull() else null
+            }
+            if (imported == null) {
+                failed = true
+            } else {
+                failed = false
+                onSelect(imported)
+            }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -274,10 +282,10 @@ private fun BackgroundControl(selected: BackgroundChoice, onSelect: (BackgroundC
             label = "自定义图片",
             chosen = !selected.isPlain,
             modifier = Modifier.weight(1f),
-            onClick = { picker.launch("image/*") },
+            onClick = { pick() },
         ) {
             val preview = remember(selected.key) {
-                store.file(selected)?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }
+                store.read(selected)?.let { platform.images.decode(it, maxEdge = 512)?.bitmap }
             }
             if (preview != null) {
                 androidx.compose.foundation.Image(

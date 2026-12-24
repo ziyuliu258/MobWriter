@@ -1,54 +1,37 @@
 package dev.mobwriter.app.data
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import dev.mobwriter.app.core.model.BackgroundChoice
-import java.io.File
+import dev.mobwriter.app.platform.AppPlatform
+import kotlin.time.Clock
 
 /**
  * 自定义背景图存在应用自己的目录里，只记一个文件名，不进仓库，也不进账号。
- * 解码前先看尺寸，超大的图按比例缩小，避免一张图撑爆内存。
+ * 超大的图按比例缩小后重新编码，避免一张图撑爆内存。
  */
-internal class BackgroundImageStore(private val context: Context) {
-    private val directory: File get() = File(context.filesDir, DIRECTORY).apply { mkdirs() }
+internal class BackgroundImageStore(private val platform: AppPlatform) {
+    private val files = platform.files
 
-    fun file(choice: BackgroundChoice): File? {
+    fun read(choice: BackgroundChoice): ByteArray? {
         val name = choice.imageName ?: return null
-        val candidate = File(directory, name)
-        return candidate.takeIf { it.isFile && it.parentFile == directory }
+        return files.read("$DIRECTORY/$name")
     }
 
-    /** 把选中的图存下来，返回新的背景；读不到或不是图片时返回 null，原来的背景不动。 */
-    fun importFrom(uri: Uri): BackgroundChoice? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val sample = sampleSize(bounds.outWidth, bounds.outHeight)
-        val bitmap = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: return null
-        val name = "background-${System.currentTimeMillis()}.webp"
-        val target = File(directory, name)
-        target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, it) }
-        bitmap.recycle()
-        directory.listFiles()?.filter { it.name != name }?.forEach { it.delete() }
+    /** 把选中的图存下来，返回新的背景；不是图片时返回 null，原来的背景不动。 */
+    fun import(bytes: ByteArray): BackgroundChoice? {
+        val encoded = platform.images.compressWebp(bytes, MAX_EDGE, QUALITY) ?: return null
+        val name = "background-${Clock.System.now().toEpochMilliseconds()}.webp"
+        files.write("$DIRECTORY/$name", encoded)
+        files.list(DIRECTORY).filter { it != name }.forEach { files.delete("$DIRECTORY/$it") }
         return BackgroundChoice.image(name)
     }
 
     fun clear() {
-        directory.listFiles()?.forEach { it.delete() }
-    }
-
-    private fun sampleSize(width: Int, height: Int): Int {
-        var sample = 1
-        while (width / sample > MAX_EDGE || height / sample > MAX_EDGE) sample *= 2
-        return sample
+        files.list(DIRECTORY).forEach { files.delete("$DIRECTORY/$it") }
     }
 
     companion object {
         const val DIRECTORY = "appearance"
         private const val MAX_EDGE = 2048
+        private const val QUALITY = 80
     }
 }

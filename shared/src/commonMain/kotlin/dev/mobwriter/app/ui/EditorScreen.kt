@@ -14,6 +14,12 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import top.yukonga.miuix.kmp.basic.VerticalDivider
 import dev.mobwriter.app.core.model.PostListing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -84,10 +90,6 @@ import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
@@ -111,15 +113,19 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.mobwriter.app.core.IoDispatcher
+import dev.mobwriter.app.platform.LocalPlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.SiteEngine
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 外面要换掉这一篇：没有改动直接 [proceed]，有改动先问存不存；取消时调 [cancel]。 */
+class LeaveRequest(val proceed: () -> Unit, val cancel: () -> Unit)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -132,6 +138,11 @@ fun EditorScreen(
     onPickImage: () -> Unit,
     onPublished: () -> Unit = {},
     onPrivateCopy: ((String, String) -> Unit)? = null,
+    /** 双栏起：格式栏在上、正文限宽、源码可对照。 */
+    wide: Boolean = false,
+    /** 够三栏时在右侧直接显示文章信息。 */
+    showInfo: Boolean = false,
+    leaveRequest: LeaveRequest? = null,
 ) {
     val articleStep = LocalAppearance.current.article
     val body = articleBodyStyle(articleStep, LocalAppearance.current.articleFont).copy(color = Ink)
@@ -145,13 +156,13 @@ fun EditorScreen(
     var visitUrl by remember { mutableStateOf<String?>(null) }
     var linkOpen by remember { mutableStateOf(false) }
     var tableOpen by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val images = remember(context, blog, viewModel, viewModel.sha) { EditorImageCache(context.cacheDir, blog) }
+    val platform = LocalPlatform.current
+    val images = remember(platform, blog, viewModel, viewModel.sha) { EditorImageCache(platform, blog) }
     LaunchedEffect(images) {
         try {
             awaitCancellation()
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { images.close() }
+            withContext(NonCancellable + IoDispatcher) { images.close() }
         }
     }
     var linkLabel by remember { mutableStateOf("") }
@@ -166,15 +177,46 @@ fun EditorScreen(
     fun leave() {
         if (viewModel.hasChanges()) confirmLeave = true else onBack()
     }
-    BackHandler {
-        if (confirmLeave) confirmLeave = false else leave()
+    fun cancelLeave() {
+        confirmLeave = false
+        leaveRequest?.cancel()
     }
+    fun finishLeave() {
+        val request = leaveRequest
+        if (request != null) request.proceed() else onBack()
+    }
+    platform.BackHandler(enabled = true) {
+        if (confirmLeave) cancelLeave() else leave()
+    }
+    LaunchedEffect(viewModel) { viewModel.reviveIfDiscarded() }
+    LaunchedEffect(leaveRequest) {
+        val request = leaveRequest ?: return@LaunchedEffect
+        when {
+            // 正在发布或排期时不换页
+            viewModel.busy != null -> request.cancel()
+            !viewModel.loading && viewModel.error == null && viewModel.hasChanges() -> confirmLeave = true
+            else -> request.proceed()
+        }
+    }
+    val panelVisible = showInfo && viewModel.mode != WriteMode.Reading && viewModel.mode != WriteMode.Typewriter
     LaunchedEffect(viewModel.focusToken) {
         val id = viewModel.activeId ?: return@LaunchedEffect
         kotlinx.coroutines.delay(40)
         runCatching { focusRequesters[id]?.requestFocus() }
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            val canFormat = viewModel.mode != WriteMode.Reading && viewModel.canFormatInline()
+            when (shortcutKey(event, platform.name)) {
+                Key.S -> if (viewModel.busy == null) viewModel.saveDraftCopy()
+                Key.B -> if (canFormat) viewModel.toggle("**")
+                Key.I -> if (canFormat) viewModel.toggle("*")
+                Key.K -> if (canFormat) linkOpen = true
+                else -> return@onPreviewKeyEvent false
+            }
+            true
+        },
+    ) {
     if (viewModel.loading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { InfiniteProgressIndicator(color = Cinnabar) }
         return
@@ -192,10 +234,35 @@ fun EditorScreen(
     }
     val listState = rememberLazyListState()
     val barOutline = rememberBarOutline(listState)
+    val formatBar: @Composable () -> Unit = {
+        FormatBar(
+            modifier = Modifier,
+            atTop = wide,
+            inlineEnabled = viewModel.canFormatInline(),
+            onBold = { viewModel.toggle("**") },
+            onItalic = { viewModel.toggle("*") },
+            onStrike = { viewModel.toggle("~~") },
+            onCode = { viewModel.toggle("`") },
+            onLink = { linkOpen = true },
+            onInlineMath = { viewModel.toggle("$") },
+            onHeading = viewModel::applyHeading,
+            onQuote = { viewModel.convert("q") },
+            onList = { viewModel.convert("ul") },
+            onOrdered = { viewModel.convert("ol") },
+            onCodeBlock = { viewModel.insertCode() },
+            onMathBlock = { viewModel.insertMath() },
+            onRule = { viewModel.insertRule() },
+            onTable = { tableOpen = true },
+            onImage = onPickImage,
+        )
+    }
+    Row(Modifier.fillMaxSize()) {
+    Box(Modifier.weight(1f).fillMaxHeight()) {
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
         topBar = {
+            Column {
             val showTitle by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
             SmallTopAppBar(
                     title = if (showTitle || viewModel.mode == WriteMode.Reading) viewModel.title.ifBlank { "无题" } else "",
@@ -228,11 +295,13 @@ fun EditorScreen(
                                     }
                                 }
                             }
-                            AppDropdownMenuItem(
-                                text = { Text("文章信息") },
-                                leadingIcon = { Icon(Icons.Outlined.LocalOffer, contentDescription = null, tint = Muted) },
-                                onClick = { moreOpen = false; metaOpen = true },
-                            )
+                            if (!panelVisible) {
+                                AppDropdownMenuItem(
+                                    text = { Text("文章信息") },
+                                    leadingIcon = { Icon(Icons.Outlined.LocalOffer, contentDescription = null, tint = Muted) },
+                                    onClick = { moreOpen = false; metaOpen = true },
+                                )
+                            }
                             AppDropdownMenuItem(
                                 text = { Text(if (viewModel.isPrivateManuscript && !viewModel.savesAsDraft) "保存" else "存草稿") },
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
@@ -303,35 +372,25 @@ fun EditorScreen(
                         }
                     } } },
                 )
-        },
-        bottomBar = {
-            if (viewModel.mode != WriteMode.Reading) {
-                FormatBar(
-                    modifier = Modifier,
-                    inlineEnabled = viewModel.canFormatInline(),
-                    onBold = { viewModel.toggle("**") },
-                    onItalic = { viewModel.toggle("*") },
-                    onStrike = { viewModel.toggle("~~") },
-                    onCode = { viewModel.toggle("`") },
-                    onLink = { linkOpen = true },
-                    onInlineMath = { viewModel.toggle("$") },
-                    onHeading = viewModel::applyHeading,
-                    onQuote = { viewModel.convert("q") },
-                    onList = { viewModel.convert("ul") },
-                    onOrdered = { viewModel.convert("ol") },
-                    onCodeBlock = { viewModel.insertCode() },
-                    onMathBlock = { viewModel.insertMath() },
-                    onRule = { viewModel.insertRule() },
-                    onTable = { tableOpen = true },
-                    onImage = onPickImage,
-                )
+                if (wide && viewModel.mode != WriteMode.Reading) formatBar()
             }
         },
+        bottomBar = { if (!wide && viewModel.mode != WriteMode.Reading) formatBar() },
     ) { padding ->
+        BoxWithConstraints(
+            Modifier.fillMaxSize().padding(padding).then(
+                // 格式栏在上面时，键盘和导航条由正文区让出
+                if (wide) Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)) else Modifier,
+            ),
+        ) {
+        val split = wide && viewModel.mode == WriteMode.Source && fitsSourcePreview(maxWidth.value)
+        val columnWidth = if (split) maxWidth / 2 else maxWidth
+        val side = if (wide) maxOf(24.dp, (columnWidth - ReadableMaxWidth) / 2) else 0.dp
+        Row(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 0.dp else 24.dp),
+            contentPadding = PaddingValues(start = side, end = side, top = 12.dp, bottom = 28.dp),
         ) {
             if (viewModel.mode != WriteMode.Reading) {
                 item {
@@ -348,7 +407,7 @@ fun EditorScreen(
                     )
                 }
                 item {
-                    MetaSummary(viewModel) { metaOpen = true }
+                    MetaSummary(viewModel) { if (!panelVisible) metaOpen = true }
                 }
             }
             item { Spacer(Modifier.height(28.dp)) }
@@ -396,9 +455,46 @@ fun EditorScreen(
                 }
             }
         }
+        if (split) {
+            VerticalDivider()
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentPadding = PaddingValues(start = side, end = side, top = 12.dp, bottom = 28.dp),
+            ) {
+                item { Text(viewModel.title.ifBlank { "无题" }, style = titleStyle) }
+                item { Spacer(Modifier.height(28.dp)) }
+                items(viewModel.blocks, key = { "preview-${it.id}" }) { item ->
+                    ReadOnlyBlock(
+                        item.block, body, formulas, mermaid, images, viewModel.path,
+                        onLink = { visitUrl = it },
+                        onOpenImage = { openedImage = it },
+                    )
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+        }
+        }
+        }
+    }
+    }
+    if (panelVisible) {
+        VerticalDivider()
+        Column(
+            Modifier
+                .width(InfoPaneWidth.dp)
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("文章信息", style = MiuixTheme.textStyles.title4, color = Ink)
+            MetaFields(viewModel, suggestedTags, suggestedCategories)
+        }
+    }
     }
     MetaSheet(
-        show = metaOpen,
+        show = metaOpen && !panelVisible,
         viewModel = viewModel,
         suggestedTags = suggestedTags,
         suggestedCategories = suggestedCategories,
@@ -440,14 +536,14 @@ fun EditorScreen(
     }
     if (confirmLeave) {
         InkSheet(
-            onDismiss = { confirmLeave = false },
+            onDismiss = { cancelLeave() },
             title = "保存更改？",
             primary = "保存",
             onPrimary = {
                 confirmLeave = false
                 leaveScope.launch {
                     viewModel.saveNow()
-                    onBack()
+                    finishLeave()
                 }
             },
             secondary = "不保存",
@@ -455,7 +551,7 @@ fun EditorScreen(
                 confirmLeave = false
                 leaveScope.launch {
                     viewModel.discardSession()
-                    onBack()
+                    finishLeave()
                 }
             },
         ) { Text("返回前要不要留下这些修改？") }
@@ -502,7 +598,7 @@ fun EditorScreen(
             onPrimary = {
                 val url = visitUrl
                 visitUrl = null
-                if (!url.isNullOrBlank()) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                if (!url.isNullOrBlank()) platform.openUrl(url)
             },
         ) { Text(visitUrl.orEmpty()) }
     }
@@ -583,9 +679,21 @@ private fun MetaSheet(
     suggestedCategories: List<String>,
     onDismiss: () -> Unit,
 ) {
-    val astro = viewModel.engine == SiteEngine.Astro
     InkBottomSheet(show = show, title = "文章信息", onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            MetaFields(viewModel, suggestedTags, suggestedCategories)
+        }
+    }
+}
+
+/** 文章信息的全部字段，弹层和右侧栏共用。调用方提供纵向排列。 */
+@Composable
+private fun ColumnScope.MetaFields(
+    viewModel: EditorViewModel,
+    suggestedTags: List<String>,
+    suggestedCategories: List<String>,
+) {
+    val astro = viewModel.engine == SiteEngine.Astro
             InkField(
                 viewModel.date,
                 viewModel::onDateChange,
@@ -669,8 +777,6 @@ private fun MetaSheet(
                 )
             }
             Spacer(Modifier.height(8.dp))
-        }
-    }
 }
 
 /** 一类可增删的词：已选的是主色胶囊，点一下去掉；建议的是淡色胶囊，点一下加上。 */
@@ -1038,6 +1144,7 @@ private fun Block.Code.isMermaid() = language.equals("mermaid", ignoreCase = tru
 @Composable
 private fun FormatBar(
     modifier: Modifier,
+    atTop: Boolean,
     inlineEnabled: Boolean,
     onBold: () -> Unit,
     onItalic: () -> Unit,
@@ -1059,7 +1166,7 @@ private fun FormatBar(
         modifier
             .fillMaxWidth()
             .background(Paper)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .then(if (atTop) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)))
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

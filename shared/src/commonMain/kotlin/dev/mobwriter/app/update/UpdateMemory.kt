@@ -1,34 +1,33 @@
 package dev.mobwriter.app.update
 
-import android.content.Context
+import dev.mobwriter.app.platform.AppPlatform
+import dev.mobwriter.app.platform.Preferences
+import kotlin.time.Clock
 
 /** 更新检查的间隔、已忽略的版本，以及装上新版本后要展示的说明。 */
-internal class UpdateMemory(context: Context) {
-    private val prefs = context.getSharedPreferences("mobwriter.update", Context.MODE_PRIVATE)
+internal class UpdateMemory(platform: AppPlatform) {
+    private val prefs = platform.preferences("mobwriter.update")
 
-    fun shouldAutoCheck(now: Long = System.currentTimeMillis()): Boolean =
-        now - prefs.getLong(CHECKED_AT, 0L) >= INTERVAL_MS
+    fun shouldAutoCheck(now: Long = Clock.System.now().toEpochMilliseconds()): Boolean =
+        now - prefs.long(CHECKED_AT) >= INTERVAL_MS
 
-    fun markChecked(now: Long = System.currentTimeMillis()) {
-        prefs.edit().putLong(CHECKED_AT, now).apply()
-    }
+    fun markChecked(now: Long = Clock.System.now().toEpochMilliseconds()) = store { put(CHECKED_AT, now) }
 
-    fun dismissedVersion(): String = prefs.getString(DISMISSED, "").orEmpty()
+    fun dismissedVersion(): String = prefs.string(DISMISSED).orEmpty()
 
-    fun dismiss(versionName: String) {
-        prefs.edit().putString(DISMISSED, versionName).apply()
-    }
+    fun dismiss(versionName: String) = store { put(DISMISSED, versionName) }
 
-    fun rememberNotes(versionName: String, notes: String) {
-        prefs.edit().putString(notesKey(versionName), notes.take(4000)).apply()
-    }
+    fun rememberNotes(versionName: String, notes: String) = store { put(notesKey(versionName), notes.take(4000)) }
 
-    fun notesFor(versionName: String): String = prefs.getString(notesKey(versionName), "").orEmpty()
+    fun notesFor(versionName: String): String = prefs.string(notesKey(versionName)).orEmpty()
 
-    fun lastSeenVersion(): String = prefs.getString(SEEN, "").orEmpty()
+    fun lastSeenVersion(): String = prefs.string(SEEN).orEmpty()
 
-    fun markSeen(versionName: String) {
-        prefs.edit().putString(SEEN, versionName).apply()
+    fun markSeen(versionName: String) = store { put(SEEN, versionName) }
+
+    /** 这些只是提示用的记录，写不进去也不打断使用。 */
+    private fun store(block: Preferences.Editor.() -> Unit) {
+        runCatching { prefs.edit(block) }
     }
 
     private fun notesKey(versionName: String) = "notes:$versionName"

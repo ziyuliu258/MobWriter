@@ -7,7 +7,8 @@
 -dontwarn kotlin.**
 -dontwarn kotlinx.serialization.**
 -dontwarn androidx.compose.**
--dontwarn org.scilab.forge.jlatexmath.**
+# Ktor 只在装了 SLF4J 时才用它。
+-dontwarn org.slf4j.**
 
 # Room opens WorkManager's database through its generated no-argument constructor.
 -keepclassmembers class androidx.work.impl.WorkDatabase_Impl {

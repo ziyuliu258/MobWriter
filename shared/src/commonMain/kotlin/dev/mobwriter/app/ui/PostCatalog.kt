@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.PostSummary
@@ -11,7 +12,6 @@ import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.data.StoredDraft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +61,7 @@ internal class PostCatalog(
         started = true
         scope.launch {
             if (connected) {
-                val cached = withContext(Dispatchers.IO) { drafts.loadCatalog(source) }
+                val cached = withContext(IoDispatcher) { drafts.loadCatalog(source) }
                 if (cached != null && posts.isEmpty()) {
                     posts = cached
                     ready = true
@@ -84,10 +84,10 @@ internal class PostCatalog(
         loading = true
         job = scope.launch {
             try {
-                val fresh = withContext(Dispatchers.IO) { blog.listPosts(posts) }
+                val fresh = withContext(IoDispatcher) { blog.listPosts(posts) }
                 posts = fresh
                 error = null
-                withContext(Dispatchers.IO) { drafts.saveCatalog(source, fresh) }
+                withContext(IoDispatcher) { drafts.saveCatalog(source, fresh) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -102,7 +102,7 @@ internal class PostCatalog(
 
     suspend fun keepDraft(document: PostDocument) {
         val path = document.path ?: return
-        val listed = withContext(Dispatchers.IO) {
+        val listed = withContext(IoDispatcher) {
             drafts.save(DraftStore.keyForRemote(path), document)
             drafts.list()
         }
@@ -111,7 +111,7 @@ internal class PostCatalog(
 
     fun reloadLocal() {
         scope.launch {
-            local = withContext(Dispatchers.IO) {
+            local = withContext(IoDispatcher) {
                 drafts.list()
             }
         }

@@ -26,8 +26,8 @@ kotlin {
         common {
             group("skiko") {
                 withJvm()
-                withIos()
                 withWasmJs()
+                group("ios") { withIos() }
             }
         }
     }

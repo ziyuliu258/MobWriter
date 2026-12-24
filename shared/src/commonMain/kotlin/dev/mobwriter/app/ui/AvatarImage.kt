@@ -1,58 +1,35 @@
 package dev.mobwriter.app.ui
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import java.io.ByteArrayOutputStream
+import dev.mobwriter.app.platform.ImageCodec
+import kotlin.io.encoding.Base64
 
-internal fun decodeAvatar(bytes: ByteArray): ImageBitmap? {
+/** 头像显示和上传时的边长。 */
+private const val AvatarSide = 256
+
+internal fun decodeAvatar(images: ImageCodec, bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val sample = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 256)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-            inSampleSize = sample
-        })?.asImageBitmap()
-    }.getOrNull()
+    // 最长边压到 512 以下就够清楚，不必整张解码。
+    return images.decode(bytes, maxEdge = AvatarSide * 2 - 1)?.bitmap
 }
 
 /** 解析服务端存的 data URI（`data:image/...;base64,...`）头像；空串或损坏时返回 null。 */
-internal fun decodeAvatarDataUri(uri: String?): ImageBitmap? {
+internal fun decodeAvatarDataUri(images: ImageCodec, uri: String?): ImageBitmap? {
     if (uri.isNullOrBlank()) return null
     val comma = uri.indexOf(',')
     if (comma < 0 || !uri.startsWith("data:image/")) return null
     val bytes = runCatching {
-        Base64.decode(uri.substring(comma + 1), Base64.DEFAULT)
+        Base64.Mime.decode(uri.substring(comma + 1))
     }.getOrNull() ?: return null
-    return decodeAvatar(bytes)
+    return decodeAvatar(images, bytes)
 }
 
 /**
  * 把选中的图片压成 256px 方形 JPEG 的 data URI，控制在服务端 256 KiB 限制内；
  * 解码失败返回 null。
  */
-internal fun encodeAvatarDataUri(bytes: ByteArray): String? {
+internal fun encodeAvatarDataUri(images: ImageCodec, bytes: ByteArray): String? {
     if (bytes.isEmpty()) return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val sample = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 256)
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-        inSampleSize = sample
-    }) ?: return null
-    val side = minOf(decoded.width, decoded.height)
-    val cropped = if (side == decoded.width && side == decoded.height) decoded else
-        Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
-    val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
-    if (cropped !== decoded) decoded.recycle()
-    if (scaled !== cropped) cropped.recycle()
-    val stream = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 82, stream)
-    scaled.recycle()
-    val encoded = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
-    return "data:image/jpeg;base64,$encoded"
+    val jpeg = images.squareJpeg(bytes, AvatarSide, quality = 82) ?: return null
+    return "data:image/jpeg;base64,${Base64.encode(jpeg)}"
 }

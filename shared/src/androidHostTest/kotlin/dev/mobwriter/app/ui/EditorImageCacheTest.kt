@@ -6,6 +6,7 @@ import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.model.BlogSettings
+import dev.mobwriter.app.data.FakePlatform
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -34,7 +35,7 @@ class EditorImageCacheTest {
     fun revisitingAndOpeningTheViewerReuseOneDownload() = runBlocking {
         val bytes = png()
         val requests = AtomicInteger()
-        val cache = EditorImageCache(temporary.root, blog(bytes, requests))
+        val cache = EditorImageCache(FakePlatform(cacheRoot = temporary.root), blog(bytes, requests))
         try {
             val source = EditorImageSource("source/images/sample.png", local = false)
             val first = async { cache.loadPreview(source) }
@@ -54,7 +55,12 @@ class EditorImageCacheTest {
     fun diskReusesEvictedPreviewsAndEnforcesItsOwnBudget() = runBlocking {
         val bytes = png()
         val requests = AtomicInteger()
-        val cache = EditorImageCache(temporary.root, blog(bytes, requests), previewBudget = 1, diskBudget = bytes.size)
+        val cache = EditorImageCache(
+            FakePlatform(cacheRoot = temporary.root),
+            blog(bytes, requests),
+            previewBudget = 1,
+            diskBudget = bytes.size,
+        )
         try {
             val first = EditorImageSource("source/images/first.png", local = false)
             val second = EditorImageSource("source/images/second.png", local = false)
@@ -80,6 +86,7 @@ class EditorImageCacheTest {
                 HttpResponse(200, """{"content":"$encoded"}""".toByteArray())
             }, "token"),
             BlogSettings(owner = "example-owner", repo = "example-app", token = "token"),
+            readLocal = { error("测试里没有本地图片") },
         )
     }
 

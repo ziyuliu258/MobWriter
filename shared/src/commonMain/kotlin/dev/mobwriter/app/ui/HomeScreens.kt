@@ -1,13 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,8 +55,6 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -73,13 +63,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.mobwriter.app.R
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.github.GitHubClient
-import dev.mobwriter.app.core.github.OkHttpTransport
+import dev.mobwriter.app.core.github.KtorTransport
+import dev.mobwriter.app.core.model.BlogException
 import dev.mobwriter.app.core.model.AccountSession
 import dev.mobwriter.app.core.model.Appearance
 import dev.mobwriter.app.core.model.BlogSettings
@@ -94,9 +84,14 @@ import dev.mobwriter.app.core.model.SiteDefaults
 import dev.mobwriter.app.core.model.SiteEngine
 import dev.mobwriter.app.core.model.connectionLabel
 import dev.mobwriter.app.core.model.searchText
+import dev.mobwriter.app.core.newId
 import dev.mobwriter.app.core.sync.Manuscript
+import dev.mobwriter.app.platform.AppPlatform
+import dev.mobwriter.app.platform.LocalPlatform
+import dev.mobwriter.app.platform.PickKind
+import dev.mobwriter.app.platform.PickedContent
+import dev.mobwriter.app.platform.PickedFile
 import dev.mobwriter.app.data.PrivateLibrary
-import dev.mobwriter.app.data.PrivateSyncWorker
 import dev.mobwriter.app.data.CloudAccount
 import dev.mobwriter.app.data.AccountStore
 import dev.mobwriter.app.data.AppearanceStore
@@ -106,9 +101,27 @@ import dev.mobwriter.app.data.ImageIntake
 import dev.mobwriter.app.data.detail
 import dev.mobwriter.app.data.label
 import dev.mobwriter.app.data.StoredDraft
+import dev.mobwriter.app.data.PrivateAccountStore
+import dev.mobwriter.app.data.HostingChanges
+import dev.mobwriter.shared.resources.Res
+import dev.mobwriter.shared.resources.ic_github
+import dev.mobwriter.shared.resources.mobwriter_logo
+import org.jetbrains.compose.resources.painterResource
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.selected
+import top.yukonga.miuix.kmp.basic.VerticalDivider
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -123,8 +136,6 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
-import java.time.LocalDate
-import java.util.UUID
 
 private sealed interface Scene {
     data class Tabs(val tab: MainTab) : Scene
@@ -146,6 +157,13 @@ private sealed interface Overlay {
     data object Search : Overlay
 }
 
+/** 左栏里要标出选中态的那一篇。 */
+internal data class ListSelection(
+    val path: String? = null,
+    val draftKey: String? = null,
+    val manuscriptId: String? = null,
+)
+
 internal data class AccountChoice(
     val id: String,
     val label: String,
@@ -154,9 +172,50 @@ internal data class AccountChoice(
 )
 
 @Composable
-fun MobWriterApp() {
-    val context = LocalContext.current
-    val appearanceStore = remember { AppearanceStore(context) }
+fun MobWriterApp(platform: AppPlatform) {
+    CompositionLocalProvider(LocalPlatform provides platform) {
+        MobWriterContent()
+    }
+}
+
+/**
+ * 处理 `mobwriter://oauth/finish?receipt=…`。返回要提示给用户的话；不是这个地址返回 null。
+ * 账号还没登录时也返回 null，和原来一样什么都不做。
+ */
+suspend fun finishAuthorization(platform: AppPlatform, url: String): String? {
+    val receipt = authorizationReceipt(url) ?: return null
+    val account = try {
+        PrivateAccountStore(platform).load()
+    } catch (e: IllegalStateException) {
+        return e.message ?: "无法打开加密的账号存储，请重试。"
+    } ?: return null
+    return try {
+        withContext(IoDispatcher) { account.api().confirmAuthorization(receipt) }
+        HostingChanges.value++
+        "托管账号已绑定"
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        error.message ?: "托管账号已绑定"
+    }
+}
+
+private val ReceiptPattern = Regex("[A-Za-z0-9_-]{43}")
+
+/** 只认 `mobwriter://oauth/finish`，receipt 仍是 43 位的那条正则。 */
+private fun authorizationReceipt(url: String): String? {
+    val prefix = "mobwriter://oauth/finish?"
+    if (!url.startsWith(prefix)) return null
+    return url.removePrefix(prefix).substringBefore('#').split('&')
+        .firstOrNull { it.startsWith("receipt=") }
+        ?.removePrefix("receipt=")
+        ?.takeIf { ReceiptPattern.matches(it) }
+}
+
+@Composable
+private fun MobWriterContent() {
+    val platform = LocalPlatform.current
+    val appearanceStore = remember { AppearanceStore(platform) }
     var appearance by remember { mutableStateOf(appearanceStore.load()) }
     MobWriterTheme(appearance) {
         var showSplash by remember { mutableStateOf(true) }
@@ -191,7 +250,7 @@ internal fun MobWriterBrand(
     logoSize: Dp = 120.dp,
     modifier: Modifier = Modifier,
 ) {
-    val logo = painterResource(R.drawable.mobwriter_logo)
+    val logo = painterResource(Res.drawable.mobwriter_logo)
     val dark = LocalDarkMode.current
     Column(
         modifier = modifier,
@@ -236,8 +295,8 @@ private fun AppContent(
     appearance: Appearance,
     onAppearance: (Appearance) -> Unit,
 ) {
-    val context = LocalContext.current
-    val opened = remember(cloud.scope) { runCatching { AccountStore(context, cloud.scope) } }
+    val platform = LocalPlatform.current
+    val opened = remember(cloud.scope) { runCatching { AccountStore(platform, cloud.scope) } }
     val store = opened.getOrNull()
     if (store == null) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -252,10 +311,10 @@ private fun AppContent(
     var session by remember(cloud.scope) { mutableStateOf(store.load()) }
     var currentCloud by remember { mutableStateOf(cloud) }
     LaunchedEffect(cloud) { currentCloud = cloud }
-    val legacyStore = remember { runCatching { AccountStore(context) }.getOrNull() }
-    val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
+    val legacyStore = remember { runCatching { AccountStore(platform) }.getOrNull() }
+    val migration = remember { platform.preferences("private-account-migration") }
     var legacyAvailable by remember {
-        mutableStateOf(!migration.contains("owner") && legacyStore?.load()?.accounts?.isNotEmpty() == true)
+        mutableStateOf("owner" !in migration.keys && legacyStore?.load()?.accounts?.isNotEmpty() == true)
     }
     val settings = session.active?.settings ?: BlogSettings()
     val accountId = session.active?.id.orEmpty()
@@ -263,19 +322,19 @@ private fun AppContent(
     val overlay = remember {
         mutableStateListOf<Overlay>()
     }
-    val drafts = remember(accountId) { DraftStore(context, accountId) }
-    val privateLibrary = remember { PrivateLibrary.open(context) }
+    val drafts = remember(accountId) { DraftStore(platform, accountId) }
+    val privateLibrary = remember { PrivateLibrary.open(platform) }
     val privateGen by privateLibrary.changes.collectAsState()
     val cloudDrafts = remember(privateGen, cloud.scope) { privateLibrary.list(cloud.scope) }
-    val avatarCache = remember { AvatarCache(context) }
+    val avatarCache = remember { AvatarCache(platform) }
     fun persist(next: AccountSession) {
         store.save(next)
         session = next
     }
     val blog = remember(settings, cloud.scope) {
-        val refresh: (() -> String?)? = if (settings.authProvider == "github") {
+        val refresh: (suspend () -> String?)? = if (settings.authProvider == "github") {
             {
-                runCatching {
+                try {
                     val fresh = cloud.api().githubToken().accessToken
                     if (fresh.isNotBlank() && fresh != settings.token) {
                         val currentSession = store.load()
@@ -283,12 +342,20 @@ private fun AppContent(
                         store.save(updated)
                     }
                     fresh
-                }.getOrNull()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             }
         } else {
             null
         }
-        BlogService(GitHubClient(OkHttpTransport(), settings.token, refresh), settings)
+        BlogService(
+            GitHubClient(KtorTransport(), settings.token, refresh),
+            settings,
+            readLocal = { platform.files.read(it) ?: throw BlogException("图片读不到了，请重新选择。") },
+        )
     }
     var author by remember { mutableStateOf("") }
     var avatar by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -297,14 +364,14 @@ private fun AppContent(
         val currentAccount = accountId
         author = ""
         val cached = currentAccount.takeIf { it.isNotBlank() }?.let { avatarCache.read(it) }
-        avatar = cached?.let { decodeAvatar(it) }
+        avatar = cached?.let { decodeAvatar(platform.images, it) }
         if (settings.token.isBlank() || settings.owner.isBlank() || settings.repo.isBlank()) {
             avatarLoading = false
             return@LaunchedEffect
         }
         avatarLoading = avatar == null
         val profile = try {
-            withContext(Dispatchers.IO) { blog.loadProfile() }
+            withContext(IoDispatcher) { blog.loadProfile() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -316,7 +383,7 @@ private fun AppContent(
             return@LaunchedEffect
         }
         author = profile.author
-        val fresh = profile.avatar?.let { bytes -> decodeAvatar(bytes)?.let { bytes to it } }
+        val fresh = profile.avatar?.let { bytes -> decodeAvatar(platform.images, bytes)?.let { bytes to it } }
         when {
             fresh != null -> {
                 avatarCache.write(currentAccount, fresh.first)
@@ -333,7 +400,13 @@ private fun AppContent(
     val catalogScope = androidx.compose.runtime.rememberCoroutineScope()
     LifecycleResumeEffect(cloud.scope) {
         catalogScope.launch {
-            runCatching { privateLibrary.sync(cloud) }
+            try {
+                privateLibrary.sync(cloud)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 同步失败时本机内容仍在，下次回到前台再试
+            }
         }
         onPauseOrDispose {}
     }
@@ -344,14 +417,147 @@ private fun AppContent(
     fun pop() {
         if (overlay.isNotEmpty()) overlay.removeAt(overlay.lastIndex)
     }
-    BackHandler(enabled = overlay.isNotEmpty(), onBack = ::pop)
+    platform.BackHandler(enabled = overlay.isNotEmpty(), onBack = ::pop)
     // 底栏只画一份，浮在页面外面；页面只给它让出位置，换页时它不跟着动
     val bottomBar: @Composable () -> Unit = { DockSpace() }
     val dockBackdrop = com.kyant.backdrop.backdrops.rememberLayerBackdrop()
     val scene = overlay.lastOrNull()?.let { Scene.Page(it) } ?: Scene.Tabs(tab)
-    Box(Modifier.fillMaxSize()) {
+    val layoutPrefs = remember { platform.preferences("mobwriter.layout") }
+    var listCollapsed by remember { mutableStateOf(layoutPrefs.boolean("listCollapsed")) }
+    var leaveRequest by remember { mutableStateOf<LeaveRequest?>(null) }
+    fun collapse(value: Boolean) {
+        listCollapsed = value
+        layoutPrefs.edit { put("listCollapsed", value) }
+    }
+
+    /** 换掉右侧现有页面。正在写的那一篇先走离开和存草稿的流程。 */
+    fun navigate(alreadyThere: Boolean, action: () -> Unit) {
+        if (alreadyThere || leaveRequest != null) return
+        val go = {
+            overlay.clear()
+            action()
+        }
+        val top = overlay.lastOrNull()
+        if (top is Overlay.Edit || top is Overlay.Manuscript) {
+            leaveRequest = LeaveRequest(
+                proceed = {
+                    leaveRequest = null
+                    go()
+                },
+                cancel = { leaveRequest = null },
+            )
+        } else {
+            go()
+        }
+    }
+
+    /** 列表里点一项。单栏照旧压栈；双栏换掉右侧，重复点同一项什么都不做。 */
+    fun open(wide: Boolean, alreadyThere: (Overlay?) -> Boolean, action: () -> Unit) {
+        if (!wide) {
+            action()
+            return
+        }
+        navigate(alreadyThere(overlay.lastOrNull())) {
+            tab = MainTab.Home
+            action()
+        }
+    }
+
+    fun openPost(wide: Boolean, path: String) {
+        val key = DraftStore.keyForRemote(path)
+        open(wide, { it is Overlay.Edit && (it.remotePath == path || it.draftKey == key) }) {
+            overlay.add(Overlay.Edit(path, key))
+        }
+    }
+
+    fun openDraft(wide: Boolean, draft: StoredDraft) {
+        val path = draft.document.path
+        open(wide, { it is Overlay.Edit && (it.draftKey == draft.key || (path != null && it.remotePath == path)) }) {
+            overlay.add(Overlay.Edit(path, draft.key.ifBlank { DraftStore.newKey() }))
+        }
+    }
+
+    fun openManuscript(wide: Boolean, id: String) {
+        open(wide, { it is Overlay.Manuscript && it.id == id }) { overlay.add(Overlay.Manuscript(id)) }
+    }
+
+    fun search(wide: Boolean) {
+        open(wide, { it == Overlay.Search }) { overlay.add(Overlay.Search) }
+    }
+
+    fun startWriting(wide: Boolean, connected: Boolean) {
+        open(wide, { false }) {
+            if (connected) {
+                overlay.add(Overlay.Edit(null, DraftStore.newKey()))
+            } else {
+                val id = newId()
+                privateLibrary.save(cloud.scope, Manuscript(id, 0, "draft", "", ""), 0)
+                platform.schedulePrivateSync()
+                overlay.add(Overlay.Manuscript(id))
+            }
+        }
+    }
+
+    val noBar: @Composable () -> Unit = {}
+    Box(
+        Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (shortcutKey(event, platform.name) != Key.F) return@onPreviewKeyEvent false
+            navigate(overlay.lastOrNull() == Overlay.Search) {
+                tab = MainTab.Home
+                overlay.add(Overlay.Search)
+            }
+            true
+        },
+    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val panes = paneSpec(maxWidth.value, listCollapsed)
+    val wide = panes.twoPane
+    val homeList: @Composable (ListSelection, @Composable () -> Unit) -> Unit = { selection, bar ->
+        key(accountId) {
+            PostListScreen(
+                catalog = catalog,
+                blog = blog,
+                filter = filter,
+                onFilter = { filter = it },
+                onGrouping = { onAppearance(appearance.copy(grouping = it)) },
+                onSearch = { search(wide) },
+                onOpen = { path -> openPost(wide, path) },
+                onNew = { startWriting(wide, catalog.connected) },
+                onOpenDraft = { draft -> openDraft(wide, draft) },
+                cloudDrafts = cloudDrafts,
+                onOpenCloudDraft = { id -> openManuscript(wide, id) },
+                onImportWeb = { open(wide, { it is Overlay.WebImport }) { overlay.add(Overlay.WebImport()) } },
+                grouping = appearance.grouping,
+                selection = selection,
+                bottomBar = bar,
+            )
+        }
+    }
+    Row(Modifier.fillMaxSize()) {
+    if (wide) {
+        if (listCollapsed) {
+            CollapsedRail(onExpand = { collapse(false) })
+        } else {
+            Box(Modifier.width(panes.listWidth.dp).fillMaxHeight()) {
+                val writing = overlay.lastOrNull { it is Overlay.Edit || it is Overlay.Manuscript }
+                val edit = writing as? Overlay.Edit
+                homeList(
+                    ListSelection(edit?.remotePath, edit?.draftKey, (writing as? Overlay.Manuscript)?.id),
+                ) {
+                    ListPaneFooter(
+                        meSelected = overlay.isEmpty() && tab == MainTab.Me,
+                        onMe = { navigate(overlay.isEmpty() && tab == MainTab.Me) { tab = MainTab.Me } },
+                        onCollapse = { collapse(true) },
+                    )
+                }
+            }
+        }
+        VerticalDivider()
+    }
+    Box(Modifier.weight(1f).fillMaxHeight()) {
     Box(Modifier.fillMaxSize().layerBackdrop(dockBackdrop)) {
     AnimatedContent(
+        modifier = Modifier.fillMaxSize(),
         targetState = scene,
         transitionSpec = {
             val from = initialState
@@ -369,37 +575,14 @@ private fun AppContent(
         },
         label = "page",
     ) { current ->
-    when (val screen = (current as? Scene.Page)?.overlay) {
+    val page = (current as? Scene.Page)?.overlay
+    // 双栏时设置、账号这类页面限宽居中；编辑器自己处理宽度
+    val limited = wide && page !is Overlay.Edit && page !is Overlay.Manuscript
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(if (limited) Modifier.widthIn(max = ReadableMaxWidth).fillMaxSize() else Modifier.fillMaxSize()) {
+    when (val screen = page) {
         null -> when ((current as Scene.Tabs).tab) {
-            MainTab.Home -> key(accountId) {
-                PostListScreen(
-                    catalog = catalog,
-                    blog = blog,
-                    filter = filter,
-                    onFilter = { filter = it },
-                    onGrouping = { onAppearance(appearance.copy(grouping = it)) },
-                    onSearch = { overlay.add(Overlay.Search) },
-                    onOpen = { path -> overlay.add(Overlay.Edit(path, DraftStore.keyForRemote(path))) },
-                    onNew = {
-                        if (catalog.connected) {
-                            overlay.add(Overlay.Edit(null, DraftStore.newKey()))
-                        } else {
-                            val id = UUID.randomUUID().toString()
-                            privateLibrary.save(cloud.scope, Manuscript(id, 0, "draft", "", ""), 0)
-                            PrivateSyncWorker.schedule(context)
-                            overlay.add(Overlay.Manuscript(id))
-                        }
-                    },
-                    onOpenDraft = { draft ->
-                        overlay.add(Overlay.Edit(draft.document.path, draft.key.ifBlank { DraftStore.newKey() }))
-                    },
-                    cloudDrafts = cloudDrafts,
-                    onOpenCloudDraft = { id -> overlay.add(Overlay.Manuscript(id)) },
-                    onImportWeb = { overlay.add(Overlay.WebImport()) },
-                    grouping = appearance.grouping,
-                    bottomBar = bottomBar,
-                )
-            }
+            MainTab.Home -> if (wide) EmptyDetail() else homeList(ListSelection(), bottomBar)
             MainTab.Me -> MeScreen(
                 onOpenAccount = {
                     if (overlay.none { it is Overlay.Settings }) overlay.add(Overlay.Settings(creating = false))
@@ -419,24 +602,30 @@ private fun AppContent(
                     val merged = session.copy(accounts = (session.accounts + legacy.accounts).distinctBy { it.id },
                         activeId = session.activeId ?: legacy.activeId)
                     persist(merged)
-                    DraftStore.migrateLooseDrafts(context, legacy.active?.id)
-                    migration.edit().putString("owner", cloud.scope).commit()
+                    DraftStore.migrateLooseDrafts(platform, legacy.active?.id)
+                    migration.edit { put("owner", cloud.scope) }
                     legacyAvailable = false
                 }),
                 onCloudSignOut = {
                     catalogScope.launch {
-                        withContext(Dispatchers.IO) { runCatching { cloud.api().logout() } }
+                        try {
+                            withContext(IoDispatcher) { cloud.api().logout() }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // 服务端退出失败不阻止本机退出
+                        }
                         onLogout()
                     }
                 },
                 accountLabel = session.active?.settings?.connectionLabel() ?: "MobWriter 账号",
                 avatar = avatar,
-                cloudAvatar = decodeAvatarDataUri(currentCloud.session.avatar),
+                cloudAvatar = decodeAvatarDataUri(platform.images, currentCloud.session.avatar),
                 avatarLoading = avatarLoading,
                 onSwitchAccount = {
                     if (overlay.none { it is Overlay.SwitchAccount }) overlay.add(Overlay.SwitchAccount)
                 },
-                bottomBar = bottomBar,
+                bottomBar = if (wide) noBar else bottomBar,
             )
         }
         Overlay.Library -> DraftLibraryScreen(
@@ -465,13 +654,17 @@ private fun AppContent(
                             gen,
                         )
                         generation = saved.generation
-                        PrivateSyncWorker.schedule(context)
+                        platform.schedulePrivateSync()
                     },
                     sync = {
-                        runCatching {
+                        try {
                             privateLibrary.sync(cloud)
                             true
-                        }.getOrDefault(false)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
                     },
                     removeAfterPublish = {
                         privateLibrary.removeLocal(cloud.scope, screen.id)
@@ -483,18 +676,17 @@ private fun AppContent(
                 key = "${cloud.scope}/manuscript/${screen.id}",
                 factory = EditorViewModelFactory(blog, drafts, "m-${screen.id}", null, binding),
             )
-            val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-                if (uri != null) {
-                    insertCompressedImage(context, editor, uri, settings.imageCompress)
-                }
-            }
+            val pickImage = rememberImagePicker(platform, editor, settings.imageCompress)
             EditorScreen(
                 viewModel = editor,
                 blog = blog,
                 suggestedTags = knownTags,
                 suggestedCategories = knownCategories,
                 onBack = ::pop,
-                onPickImage = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                onPickImage = pickImage,
+                wide = wide,
+                showInfo = panes.infoWidth > 0f,
+                leaveRequest = leaveRequest,
                 onPublished = { catalog.refresh(byUser = false) },
             )
         }
@@ -514,7 +706,7 @@ private fun AppContent(
                 val next = if (existing != null) {
                     session.switchTo(existing.id).replaceActive(updated, existing.id)
                 } else {
-                    session.add(updated, UUID.randomUUID().toString())
+                    session.add(updated, newId())
                 }
                 persist(next)
                 overlay.clear()
@@ -562,9 +754,9 @@ private fun AppContent(
             onSave = { updated ->
                 val wasSignedOut = session.active == null
                 val next = if (screen.creating) {
-                    session.add(updated, UUID.randomUUID().toString())
+                    session.add(updated, newId())
                 } else {
-                    session.replaceActive(updated, UUID.randomUUID().toString())
+                    session.replaceActive(updated, newId())
                 }
                 persist(next)
                 overlay.clear()
@@ -596,7 +788,7 @@ private fun AppContent(
                 tab = MainTab.Me
             },
             onDelete = { id ->
-                DraftStore.deleteAccountFiles(context, id)
+                DraftStore.deleteAccountFiles(platform, id)
                 avatarCache.delete(id)
                 val next = session.remove(id)
                 persist(next)
@@ -609,23 +801,22 @@ private fun AppContent(
                 key = "$accountId/${screen.draftKey}",
                 factory = EditorViewModelFactory(blog, drafts, screen.draftKey, screen.remotePath),
             )
-            val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-                if (uri != null) {
-                    insertCompressedImage(context, editor, uri, settings.imageCompress)
-                }
-            }
+            val pickImage = rememberImagePicker(platform, editor, settings.imageCompress)
             EditorScreen(
                 viewModel = editor,
                 blog = blog,
                 suggestedTags = knownTags,
                 suggestedCategories = knownCategories,
                 onBack = ::pop,
-                onPickImage = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                onPickImage = pickImage,
+                wide = wide,
+                showInfo = panes.infoWidth > 0f,
+                leaveRequest = leaveRequest,
                 onPublished = { catalog.refresh(byUser = false) },
                 onPrivateCopy = { title, markdown ->
-                    val id = UUID.randomUUID().toString()
-                    PrivateLibrary.open(context).save(cloud.scope, Manuscript(id, 0, "manuscript", title, markdown), 0)
-                    PrivateSyncWorker.schedule(context)
+                    val id = newId()
+                    PrivateLibrary.open(platform).save(cloud.scope, Manuscript(id, 0, "manuscript", title, markdown), 0)
+                    platform.schedulePrivateSync()
                     overlay.add(Overlay.Manuscript(id))
                 },
             )
@@ -633,8 +824,10 @@ private fun AppContent(
     }
     }
     }
+    }
+    }
     androidx.compose.animation.AnimatedVisibility(
-        visible = scene is Scene.Tabs,
+        visible = !wide && scene is Scene.Tabs,
         modifier = Modifier.align(Alignment.BottomCenter),
         enter = fadeIn(tween(220)) + androidx.compose.animation.slideInVertically(tween(280)) { it / 2 },
         exit = fadeOut(tween(160)) + androidx.compose.animation.slideOutVertically(tween(220)) { it / 2 },
@@ -643,6 +836,56 @@ private fun AppContent(
             MainNavigationBar(tab = tab, onSelect = { tab = it })
         }
     }
+    }
+    }
+    }
+    }
+}
+
+/** 双栏时右侧还没打开任何页面。 */
+@Composable
+private fun EmptyDetail() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text("从左侧选一篇，或写一篇新的。", color = Muted, style = MiuixTheme.textStyles.body2)
+    }
+}
+
+/** 左栏底部：「我的」入口和收起按钮，代替单栏的底栏。 */
+@Composable
+private fun ListPaneFooter(meSelected: Boolean, onMe: () -> Unit, onCollapse: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Paper).navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (meSelected) MiuixTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .semantics { selected = meSelected }
+                .clickable(role = Role.Button, onClick = onMe)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Person, contentDescription = null, tint = Muted)
+            Text("我的", color = Ink)
+        }
+        AppIconButton("收起列表", onClick = onCollapse, tint = Muted) {
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "收起列表")
+        }
+    }
+}
+
+@Composable
+private fun CollapsedRail(onExpand: () -> Unit) {
+    Box(
+        Modifier.width(CollapsedRailWidth.dp).fillMaxHeight().statusBarsPadding().padding(top = 8.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AppIconButton("展开列表", onClick = onExpand, tint = Muted) {
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "展开列表")
+        }
     }
 }
 
@@ -959,11 +1202,12 @@ internal fun PostListScreen(
     cloudDrafts: List<dev.mobwriter.app.data.PrivateSummary> = emptyList(),
     onOpenCloudDraft: (String) -> Unit = {},
     onImportWeb: (() -> Unit)? = null,
+    selection: ListSelection = ListSelection(),
     bottomBar: @Composable () -> Unit,
 ) {
     LaunchedEffect(catalog) { catalog.open() }
     val scope = rememberCoroutineScope()
-    val year = remember { LocalDate.now().year }
+    val year = remember { PublishSchedule.now().year }
     val split = remember(catalog.posts) { PublishSchedule.split(catalog.posts) }
     val scheduled = remember(split, filter) { split.scheduled.filter(filter::matches) }
     val shown = remember(split, filter) { split.published.filter(filter::matches) }
@@ -1078,6 +1322,7 @@ internal fun PostListScreen(
                         meta = listOf(status),
                         tags = draft.document.tags,
                         draft = true,
+                        isSelected = draft.key == selection.draftKey,
                     ) { onOpenDraft(draft) }
                 }
                 cloudOnlyDrafts.forEach { draft ->
@@ -1086,6 +1331,7 @@ internal fun PostListScreen(
                         meta = listOf(if (draft.dirty) "云端草稿 · 等待同步" else "云端草稿"),
                         tags = emptyList(),
                         draft = true,
+                        isSelected = draft.id == selection.manuscriptId,
                     ) { onOpenCloudDraft(draft.id) }
                 }
             }
@@ -1098,6 +1344,7 @@ internal fun PostListScreen(
                         meta = listOf("将于 ${PublishSchedule.display(post.date)} 上线"),
                         tags = post.tags,
                         draft = true,
+                        isSelected = post.path == selection.path,
                         onTag = { onFilter(filter.toggleTag(it)) },
                     ) { onOpen(post.path) }
                     if (blog.settings.outputDirectory == null) {
@@ -1118,6 +1365,7 @@ internal fun PostListScreen(
                         title = cloudEntryTitle(entry),
                         meta = listOf(if (entry.dirty) "当前内容 · 等待同步" else "当前内容"),
                         tags = emptyList(),
+                        isSelected = entry.id == selection.manuscriptId,
                     ) { onOpenCloudDraft(entry.id) }
                 }
             }
@@ -1131,6 +1379,7 @@ internal fun PostListScreen(
                             meta = listOf("无法解析"),
                             excerpt = "这篇文章读不出来，日期和摘要可能是空的。",
                             warning = true,
+                            isSelected = post.path == selection.path,
                         ) { onOpen(post.path) }
                     } else {
                         val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
@@ -1144,6 +1393,7 @@ internal fun PostListScreen(
                             ),
                             tags = post.tags,
                             excerpt = post.plain,
+                            isSelected = post.path == selection.path,
                             onTag = { onFilter(filter.toggleTag(it)) },
                         ) { onOpen(post.path) }
                     }
@@ -1178,7 +1428,7 @@ internal fun PostListScreen(
             scope.launch {
                 scheduleWorking = true
                 try {
-                    val body = withContext(Dispatchers.IO) { blog.scheduleConfirmation(PublishSchedule.display(parsed)) }
+                    val body = withContext(IoDispatcher) { blog.scheduleConfirmation(PublishSchedule.display(parsed)) }
                     scheduleTarget = HomeSchedule.Confirm(post, formatted, body)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -1192,22 +1442,22 @@ internal fun PostListScreen(
         onConfirm = { pending ->
             scheduleTarget = null
             commitSchedule {
-                val original = withContext(Dispatchers.IO) { blog.load(pending.post.path) }
-                withContext(Dispatchers.IO) { blog.reschedule(original, pending.frontMatterDate) }
+                val original = withContext(IoDispatcher) { blog.load(pending.post.path) }
+                withContext(IoDispatcher) { blog.reschedule(original, pending.frontMatterDate) }
             }
         },
         onPublishNow = { post ->
             scheduleTarget = null
             commitSchedule {
-                val original = withContext(Dispatchers.IO) { blog.load(post.path) }
-                withContext(Dispatchers.IO) { blog.publishNow(original) }
+                val original = withContext(IoDispatcher) { blog.load(post.path) }
+                withContext(IoDispatcher) { blog.publishNow(original) }
             }
         },
         onCancel = { post ->
             scheduleTarget = null
             commitSchedule {
-                val original = withContext(Dispatchers.IO) { blog.load(post.path) }
-                val report = withContext(Dispatchers.IO) { blog.cancelSchedule(original) }
+                val original = withContext(IoDispatcher) { blog.load(post.path) }
+                val report = withContext(IoDispatcher) { blog.cancelSchedule(original) }
                 catalog.keepDraft(original.copy(path = report.path, sha = report.sha))
             }
         },
@@ -1362,10 +1612,16 @@ private fun PostItem(
     excerpt: String = "",
     draft: Boolean = false,
     warning: Boolean = false,
+    isSelected: Boolean = false,
     onTag: ((String) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    BasicComponent(onClick = onClick) {
+    val highlight = if (isSelected) {
+        Modifier.background(MiuixTheme.colorScheme.secondaryContainer).semantics { selected = true }
+    } else {
+        Modifier
+    }
+    BasicComponent(modifier = highlight, onClick = onClick) {
         Text(title, style = ArticleListTitle, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val summary = remember(excerpt) { excerptOf(excerpt) }
         if (summary.isNotEmpty()) {
@@ -1451,7 +1707,7 @@ private fun AccountSettingsForm(
         SiteBindingForm(initial, title, onClose, onSave, onManual = { bindSite = false }, onImportWeb = onImportWeb, onGitHubRepos = onGitHubRepos)
         return
     }
-    val context = LocalContext.current
+    val platform = LocalPlatform.current
     var owner by remember { mutableStateOf(initial.owner) }
     var repo by remember { mutableStateOf(initial.repo) }
     var branch by remember { mutableStateOf(initial.branch) }
@@ -1556,9 +1812,9 @@ private fun AccountSettingsForm(
                     visualTransformation = PasswordVisualTransformation(),
                     trailing = {
                         AppIconButton("在 GitHub 创建令牌", onClick = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens/new")))
+                            platform.openUrl("https://github.com/settings/tokens/new")
                         }) {
-                            Icon(painterResource(R.drawable.ic_github), contentDescription = "在 GitHub 创建令牌")
+                            Icon(painterResource(Res.drawable.ic_github), contentDescription = "在 GitHub 创建令牌")
                         }
                     },
                 )
@@ -1724,21 +1980,35 @@ private fun AccountSettingsForm(
     }
 }
 
-private fun insertCompressedImage(
-    context: Context,
+/** 选一张图，读进内存、压缩、插进编辑器。 */
+@Composable
+private fun rememberImagePicker(
+    platform: AppPlatform,
     editor: EditorViewModel,
-    uri: Uri,
+    tier: ImageCompressTier,
+): () -> Unit {
+    val scope = rememberCoroutineScope()
+    return platform.rememberFilePicker(PickKind.Image) { file ->
+        scope.launch { insertCompressedImage(platform, editor, file, tier) }
+    }
+}
+
+private suspend fun insertCompressedImage(
+    platform: AppPlatform,
+    editor: EditorViewModel,
+    file: PickedFile,
     tier: ImageCompressTier,
 ) {
-    when (val result = ImageIntake.read(context, uri)) {
-        is ImageIntake.ReadResult.Ready -> when (val saved = ImageIntake.save(context, result.bytes, tier)) {
+    when (val content = withContext(IoDispatcher) { file.read(ImageIntake.MAX_IMAGE_BYTES) }) {
+        is PickedContent.Ready -> when (val saved = withContext(IoDispatcher) { ImageIntake.save(platform, content.bytes, tier) }) {
             is ImageIntake.SaveResult.Saved -> {
                 editor.insertImage(saved.image.path)
-                Toast.makeText(context, saved.image.summary(), Toast.LENGTH_LONG).show()
+                platform.toast(saved.image.summary())
             }
             is ImageIntake.SaveResult.Rejected -> editor.notice = Notice("图片无法插入", saved.message)
         }
-        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
+        PickedContent.TooLarge -> editor.notice = Notice("图片无法插入", "图片超过 12 MiB，请换一张较小的图片。")
+        PickedContent.Unreadable -> editor.notice = Notice("图片无法插入", "图片无法读取，请重新选择。")
     }
 }
 

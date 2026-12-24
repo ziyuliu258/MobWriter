@@ -21,31 +21,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import dev.mobwriter.app.BuildConfig
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.update.AppUpdate
 import dev.mobwriter.app.core.update.DirectInstallStep
 import dev.mobwriter.app.core.update.UpdateChoice
 import dev.mobwriter.app.core.update.UpdateException
+import dev.mobwriter.app.platform.LocalPlatform
 import dev.mobwriter.app.update.AppUpdater
-import dev.mobwriter.app.update.InstalledVersion
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 没配置更新源时要不要整行不显示。Android 一直显示，点了会说「未配置更新源」。 */
+internal expect val hidesUnconfiguredUpdates: Boolean
+
 @Composable
 internal fun UpdateSettingRow() {
-    val context = LocalContext.current
-    val updater = remember { AppUpdater(context) }
-    val owner = BuildConfig.UPDATE_OWNER
-    val repo = BuildConfig.UPDATE_REPO
-    val installed = remember {
-        runCatching { updater.installedVersion() }.getOrElse {
-            InstalledVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
-        }
-    }
+    val platform = LocalPlatform.current
+    val owner = platform.build.updateOwner
+    val repo = platform.build.updateRepo
+    if (hidesUnconfiguredUpdates && !(AppUpdate.isRepositorySlug(owner) && AppUpdate.isRepositorySlug(repo))) return
+    val updater = remember { AppUpdater(platform) }
+    val installed = remember { updater.installedVersion() }
     var status by remember { mutableStateOf("当前 ${installed.name.ifBlank { installed.code.toString() }}") }
     var pageUrl by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -69,7 +67,7 @@ internal fun UpdateSettingRow() {
         scope.launch {
             try {
                 val choice = try {
-                    withContext(Dispatchers.IO) {
+                    withContext(IoDispatcher) {
                         updater.check(owner, repo, installed.code, installed.name)
                     }
                 } catch (error: CancellationException) {
@@ -92,6 +90,11 @@ internal fun UpdateSettingRow() {
                     }
                     is UpdateChoice.Install -> {
                         status = "可更新 ${choice.versionName}"
+                        if (!updater.installsInApp) {
+                            status = "请在浏览器下载"
+                            openKnownPage(choice.pageUrl)
+                            return@launch
+                        }
                         when (AppUpdate.directInstallStep(updater.canInstallPackages(), askedPermission)) {
                             DirectInstallStep.AskPermission -> {
                                 askedPermission = true
@@ -107,15 +110,14 @@ internal fun UpdateSettingRow() {
                             }
                             DirectInstallStep.Download -> {
                                 status = "正在下载"
-                                val installedPackage = try {
-                                    val file = withContext(Dispatchers.IO) { updater.downloadTo(choice) {} }
-                                    updater.install(file)
+                                val handedOver = try {
+                                    withContext(IoDispatcher) { updater.downloadAndInstall(choice) {} }
                                 } catch (error: CancellationException) {
                                     throw error
                                 } catch (error: Exception) {
                                     false
                                 }
-                                if (installedPackage) {
+                                if (handedOver) {
                                     status = "请确认安装"
                                 } else {
                                     status = "请在浏览器安装"

@@ -1,6 +1,5 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,7 +16,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.test.core.app.ApplicationProvider
+import dev.mobwriter.app.data.FakePlatform
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -30,31 +29,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
 class MeAccountTest {
+    private val platform = FakePlatform()
+
     @get:Rule
     val rule = createComposeRule()
-
-    @Before
-    fun cleanDrafts() {
-        File(ApplicationProvider.getApplicationContext<Context>().filesDir, "drafts").deleteRecursively()
-    }
 
     @Test
     fun meTabShowsTheBlogAvatarAndASwitchEntry() {
         val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 MeScreen(
                     onOpenAccount = {},
                     author = "Example Author",
@@ -78,7 +74,7 @@ class MeAccountTest {
     @Test
     fun missingAvatarUsesAPlaceholder() {
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 MeScreen(onOpenAccount = {}, accountLabel = "未登录") { MainNavigationBar(MainTab.Me) {} }
             }
         }
@@ -99,7 +95,7 @@ class MeAccountTest {
                 AccountChoice("b", "beta/notes", "docs", id == "b"),
             )
             val active = if (id == "a") alpha else beta
-            MobWriterTheme {
+            ScreenHost(platform) {
                 when (screen) {
                     "switch" -> SwitchAccountScreen(
                         accounts = accounts,
@@ -153,7 +149,7 @@ class MeAccountTest {
                     ),
                 )
             }
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SwitchAccountScreen(
                     accounts = accounts,
                     signedIn = true,
@@ -177,7 +173,7 @@ class MeAccountTest {
     fun settingsKeepASavedTokenHidden() {
         var saved: BlogSettings? = null
         rule.setContent {
-            MobWriterTheme {
+            ScreenHost(platform) {
                 SetupScreen(
                     initial = BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept"),
                     onSave = { saved = it },
@@ -198,20 +194,20 @@ class MeAccountTest {
 
     @Test
     fun homeListFollowsTheCurrentAccount() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        DraftStore(context, "a").save("n-a", PostDocument(title = "甲的草稿"))
-        DraftStore(context, "b").save("n-b", PostDocument(title = "乙的草稿"))
+        DraftStore(platform, "a").save("n-a", PostDocument(title = "甲的草稿"))
+        DraftStore(platform, "b").save("n-b", PostDocument(title = "乙的草稿"))
         val account = mutableStateOf("a")
         rule.setContent {
             val id by account
-            MobWriterTheme {
+            ScreenHost(platform) {
                 androidx.compose.runtime.key(id) {
                     PostListScreen(
                         blog = BlogService(
                             GitHubClient(EmptyPosts(), "token"),
                             BlogSettings(owner = id, repo = "blog", token = "token"),
+                            readLocal = { error("这个测试没有本地图片") },
                         ),
-                        drafts = DraftStore(context, id),
+                        drafts = DraftStore(platform, id),
                         onOpen = {},
                         onSearch = {},
                         onNew = {},
@@ -236,14 +232,14 @@ class MeAccountTest {
 
     @Test
     fun brokenAvatarBytesDoNotThrow() {
-        assertNull(decodeAvatar(byteArrayOf()))
-        assertTrue(runCatching { decodeAvatar(byteArrayOf(1, 2, 3, 4)) }.isSuccess)
+        assertNull(decodeAvatar(platform.images, byteArrayOf()))
+        assertTrue(runCatching { decodeAvatar(platform.images, byteArrayOf(1, 2, 3, 4)) }.isSuccess)
         val stream = ByteArrayOutputStream()
         Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, stream)
-        assertNotNull(decodeAvatar(stream.toByteArray()))
+        assertNotNull(decodeAvatar(platform.images, stream.toByteArray()))
     }
 }
 
 private class EmptyPosts : HttpTransport {
-    override fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
+    override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, "[]".toByteArray())
 }

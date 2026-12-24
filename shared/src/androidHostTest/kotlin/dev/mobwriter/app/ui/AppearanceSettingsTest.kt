@@ -1,12 +1,14 @@
 package dev.mobwriter.app.ui
 
 import androidx.compose.runtime.remember
-import android.content.Context
-import android.graphics.Bitmap
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isNotSelected
@@ -18,21 +20,22 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.font.FontWeight
-import androidx.test.core.app.ApplicationProvider
 import dev.mobwriter.app.core.model.Appearance
 import dev.mobwriter.app.core.model.ArticleType
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.FontScale
 import dev.mobwriter.app.core.model.PaletteChoice
 import dev.mobwriter.app.data.AppearanceStore
+import dev.mobwriter.app.data.FakePlatform
+import dev.mobwriter.app.platform.LocalPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import top.yukonga.miuix.kmp.theme.TextStyles
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-xxhdpi")
@@ -40,30 +43,45 @@ class AppearanceSettingsTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val platform = FakePlatform()
 
-    @Before
-    fun clearAppearance() {
-        context.getSharedPreferences(AppearanceStore.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+    @Composable
+    private fun Themed(appearance: Appearance, content: @Composable () -> Unit) {
+        CompositionLocalProvider(LocalPlatform provides platform) {
+            MobWriterTheme(appearance, content)
+        }
     }
 
     @Test
     fun standardTypographyMatchesTheComfortableSizeAndTheTwoScalesStaySeparate() {
-        val standard = miuixTextStylesFor(FontScale(FontScale.STANDARD))
-        val large = miuixTextStylesFor(FontScale.of(115))
+        lateinit var standard: TextStyles
+        lateinit var large: TextStyles
+        lateinit var serif: FontFamily
+        lateinit var body: TextStyle
+        lateinit var smallBody: TextStyle
+        lateinit var bigTitle: TextStyle
+        rule.setContent {
+            standard = miuixTextStylesFor(FontScale(FontScale.STANDARD))
+            large = miuixTextStylesFor(FontScale.of(115))
+            serif = BookSerif
+            body = articleBodyStyle(FontScale(FontScale.STANDARD))
+            smallBody = articleBodyStyle(FontScale.of(80))
+            bigTitle = articleTitleStyle(FontScale.of(FontScale.MAX))
+        }
+        rule.waitForIdle()
         // Miuix 默认 17sp 的正文收小一档；标题和成段文字是衬线，界面标签不是。
         assertEquals(17f * 0.9f, standard.main.fontSize.value, 0.01f)
         assertEquals(20f * 0.9f, standard.title3.fontSize.value, 0.01f)
-        assertEquals(BookSerif, large.title3.fontFamily)
-        assertEquals(BookSerif, large.paragraph.fontFamily)
+        assertEquals(serif, large.title3.fontFamily)
+        assertEquals(serif, large.paragraph.fontFamily)
         assertEquals(FontWeight.Normal, large.title3.fontWeight)
-        assertEquals(false, large.main.fontFamily == BookSerif)
+        assertEquals(false, large.main.fontFamily == serif)
         assertEquals(standard.main.fontSize.value * 1.15f, large.main.fontSize.value, 0.01f)
         assertEquals(standard.footnote1.fontSize.value * 1.15f, large.footnote1.fontSize.value, 0.01f)
         assertEquals(standard.title1.fontSize.value * 1.15f, large.title1.fontSize.value, 0.01f)
-        assertEquals(14.45f, articleBodyStyle(FontScale(FontScale.STANDARD)).fontSize.value, 0.01f)
-        assertEquals(14.45f * 0.8f, articleBodyStyle(FontScale.of(80)).fontSize.value, 0.01f)
-        assertEquals(23.8f * 1.3f, articleTitleStyle(FontScale.of(FontScale.MAX)).fontSize.value, 0.01f)
+        assertEquals(14.45f, body.fontSize.value, 0.01f)
+        assertEquals(14.45f * 0.8f, smallBody.fontSize.value, 0.01f)
+        assertEquals(23.8f * 1.3f, bigTitle.fontSize.value, 0.01f)
         assertEquals(
             ArticleType.headingSp(3) * 1.15f,
             articleHeadingSize(3, FontScale.of(115)).value,
@@ -88,10 +106,10 @@ class AppearanceSettingsTest {
     fun appearanceRowOpensTwoIndependentSlidersThatApplyImmediately() {
         val appearance = mutableStateOf(Appearance())
         var saved: BlogSettings? = null
-        val store = AppearanceStore(context)
+        val store = AppearanceStore(platform)
         rule.setContent {
             val current by appearance
-            MobWriterTheme(current) {
+            Themed(current) {
                 var page by remember { mutableStateOf("me") }
                 if (page == "me") {
                     MeScreen(
@@ -154,7 +172,7 @@ class AppearanceSettingsTest {
         rule.onNodeWithText("界面字体大小").assertDoesNotExist()
         rule.onNodeWithText("账户信息").assertIsDisplayed()
 
-        val stored = AppearanceStore(context).load()
+        val stored = AppearanceStore(platform).load()
         assertEquals(FontScale.MIN, stored.ui.percent)
         assertEquals(FontScale.MAX, stored.article.percent)
         assertNull(saved)
@@ -164,10 +182,10 @@ class AppearanceSettingsTest {
     fun paletteAndBackgroundApplyImmediatelyAndStayOutOfTheAccount() {
         val appearance = mutableStateOf(Appearance())
         var saved: BlogSettings? = null
-        val store = AppearanceStore(context)
+        val store = AppearanceStore(platform)
         rule.setContent {
             val current by appearance
-            MobWriterTheme(current) {
+            Themed(current) {
                 var page by remember { mutableStateOf("me") }
                 if (page == "me") {
                     MeScreen(
@@ -204,7 +222,7 @@ class AppearanceSettingsTest {
         rule.onNodeWithContentDescription("返回").performClick()
         rule.onNodeWithText("界面 标准 · 文章 标准 · Claude").assertIsDisplayed()
 
-        val stored = AppearanceStore(context).load()
+        val stored = AppearanceStore(platform).load()
         assertEquals(PaletteChoice.preset(dev.mobwriter.app.core.model.Palette.Claude).key, stored.palette.key)
         assertEquals(true, stored.background.isPlain)
         assertNull(saved)
@@ -212,9 +230,9 @@ class AppearanceSettingsTest {
 
     @Test
     fun aLargerInterfaceSizeLeavesTheAvatarAtItsCurrentSize() {
-        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val bitmap = ImageBitmap(8, 8)
         rule.setContent {
-            MobWriterTheme(Appearance(ui = FontScale.of(FontScale.MAX))) {
+            Themed(Appearance(ui = FontScale.of(FontScale.MAX))) {
                 MeScreen(onOpenAccount = {}, author = "Example", avatar = bitmap) {
                     MainNavigationBar(MainTab.Me) {}
                 }

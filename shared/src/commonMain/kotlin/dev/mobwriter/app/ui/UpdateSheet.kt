@@ -25,41 +25,34 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import dev.mobwriter.app.BuildConfig
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.update.AppUpdate
 import dev.mobwriter.app.core.update.DirectInstallStep
 import dev.mobwriter.app.core.update.UpdateChoice
 import dev.mobwriter.app.core.update.UpdateException
+import dev.mobwriter.app.platform.LocalPlatform
 import dev.mobwriter.app.update.AppUpdater
-import dev.mobwriter.app.update.InstalledVersion
 import dev.mobwriter.app.update.UpdateMemory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 internal val LocalUpdateCheck = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 internal fun UpdateHost(content: @Composable () -> Unit) {
-    val context = LocalContext.current
+    val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
-    val updater = remember { AppUpdater(context) }
-    val memory = remember { UpdateMemory(context) }
-    val installed = remember {
-        runCatching { updater.installedVersion() }.getOrElse {
-            InstalledVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
-        }
-    }
-    val owner = BuildConfig.UPDATE_OWNER
-    val repo = BuildConfig.UPDATE_REPO
+    val updater = remember { AppUpdater(platform) }
+    val memory = remember { UpdateMemory(platform) }
+    val installed = remember { updater.installedVersion() }
+    val owner = platform.build.updateOwner
+    val repo = platform.build.updateRepo
     var offer by remember { mutableStateOf<UpdateChoice.Install?>(null) }
     var changelog by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -73,11 +66,17 @@ internal fun UpdateHost(content: @Composable () -> Unit) {
         }
         scope.launch {
             val choice = try {
-                withContext(Dispatchers.IO) { updater.check(owner, repo, installed.code, installed.name) }
+                withContext(IoDispatcher) { updater.check(owner, repo, installed.code, installed.name) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 message = (error as? UpdateException)?.message ?: "检查失败"
+                return@launch
+            }
+            if (!updater.installsInApp && choice !is UpdateChoice.UpToDate) {
+                // 不能在应用里装：直接带到发布页。
+                updater.openPage(choice.pageUrl)
+                message = "已打开发布页"
                 return@launch
             }
             when (choice) {
@@ -101,7 +100,7 @@ internal fun UpdateHost(content: @Composable () -> Unit) {
         if (!memory.shouldAutoCheck() || !configured()) return@LaunchedEffect
         memory.markChecked()
         val choice = runCatching {
-            withContext(Dispatchers.IO) { updater.check(owner, repo, installed.code, installed.name) }
+            withContext(IoDispatcher) { updater.check(owner, repo, installed.code, installed.name) }
         }.getOrNull()
         if (choice is UpdateChoice.Install && choice.versionName != memory.dismissedVersion() && changelog == null) {
             memory.rememberNotes(choice.versionName, choice.notes)
@@ -144,22 +143,37 @@ private fun UpdateOfferSheet(
     choice: UpdateChoice.Install,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var progress by remember { mutableFloatStateOf(0f) }
     var downloading by remember { mutableStateOf(false) }
-    var file by remember { mutableStateOf<File?>(null) }
+    var downloaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var askedPermission by remember { mutableStateOf(false) }
     var waitingPermission by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, file, waitingPermission) {
+
+    fun downloadAndInstall() {
+        downloading = !downloaded
+        error = null
+        scope.launch {
+            try {
+                withContext(IoDispatcher) { updater.downloadAndInstall(choice) { progress = it } }
+                downloaded = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = (failure as? UpdateException)?.message ?: "下载失败"
+            }
+            downloading = false
+        }
+    }
+
+    LaunchedEffect(lifecycle, downloaded, waitingPermission) {
         if (!waitingPermission) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val ready = file ?: return@repeatOnLifecycle
-            if (updater.canInstallPackages()) {
+            if (downloaded && updater.canInstallPackages()) {
                 waitingPermission = false
-                updater.install(ready)
+                downloadAndInstall()
             }
         }
     }
@@ -181,50 +195,25 @@ private fun UpdateOfferSheet(
                 )
             }
             error?.let { Text(it, color = Cinnabar, modifier = Modifier.padding(top = 8.dp)) }
-            val ready = file
-            TextButton(
-                text = if (ready != null) "安装" else if (downloading) "正在下载" else "立即更新",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    when (AppUpdate.directInstallStep(updater.canInstallPackages(), askedPermission)) {
-                        DirectInstallStep.AskPermission -> {
-                            askedPermission = true
-                            waitingPermission = true
-                            updater.openInstallPermissionSettings()
-                        }
-                        DirectInstallStep.OpenPage -> updater.openPage(choice.pageUrl)
-                        DirectInstallStep.Download -> {
-                            if (ready != null) {
-                                updater.install(ready)
-                                return@TextButton
+            if (updater.installsInApp) {
+                TextButton(
+                    text = if (downloaded) "安装" else if (downloading) "正在下载" else "立即更新",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        when (AppUpdate.directInstallStep(updater.canInstallPackages(), askedPermission)) {
+                            DirectInstallStep.AskPermission -> {
+                                askedPermission = true
+                                waitingPermission = true
+                                updater.openInstallPermissionSettings()
                             }
-                            downloading = true
-                            error = null
-                            scope.launch {
-                                val saved = try {
-                                    withContext(Dispatchers.IO) { updater.downloadTo(choice) { progress = it } }
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
-                                    error = (failure as? UpdateException)?.message ?: "下载失败"
-                                    null
-                                }
-                                downloading = false
-                                if (saved != null) {
-                                    file = saved
-                                    if (updater.canInstallPackages()) updater.install(saved)
-                                    else {
-                                        waitingPermission = true
-                                        updater.openInstallPermissionSettings()
-                                    }
-                                }
-                            }
+                            DirectInstallStep.OpenPage -> updater.openPage(choice.pageUrl)
+                            DirectInstallStep.Download -> downloadAndInstall()
                         }
-                    }
-                },
-                enabled = !downloading,
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-            )
+                    },
+                    enabled = !downloading,
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                )
+            }
             TextButton(
                 text = "打开发布页",
                 onClick = { updater.openPage(choice.pageUrl) },

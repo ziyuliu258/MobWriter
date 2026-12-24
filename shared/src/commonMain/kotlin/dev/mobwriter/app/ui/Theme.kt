@@ -1,23 +1,22 @@
 package dev.mobwriter.app.ui
 
-import android.app.Activity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import dev.mobwriter.app.R
+import dev.mobwriter.shared.resources.Res
+import dev.mobwriter.shared.resources.book_serif_regular
+import dev.mobwriter.shared.resources.book_serif_semibold
+import org.jetbrains.compose.resources.Font
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import dev.mobwriter.app.core.model.Appearance
@@ -199,25 +198,29 @@ internal fun miuixColorsFor(ink: InkScheme, dark: Boolean): MiuixColors {
  * 拉丁用 Source Serif 4，中文用思源宋体，都是打包进去的常规与半粗。
  * 半粗只给真正的强调；标题保持常规，避免再合成一档假粗体。
  */
-internal val BookSerif = FontFamily(
-    Font(R.font.book_serif_regular, FontWeight.Normal),
-    Font(R.font.book_serif_semibold, FontWeight.Medium),
-    Font(R.font.book_serif_semibold, FontWeight.SemiBold),
-    Font(R.font.book_serif_semibold, FontWeight.Bold),
-)
+internal val BookSerif: FontFamily
+    @Composable get() {
+        val regular = Font(Res.font.book_serif_regular, FontWeight.Normal)
+        val medium = Font(Res.font.book_serif_semibold, FontWeight.Medium)
+        val semiBold = Font(Res.font.book_serif_semibold, FontWeight.SemiBold)
+        val bold = Font(Res.font.book_serif_semibold, FontWeight.Bold)
+        return remember(regular, medium, semiBold, bold) { FontFamily(regular, medium, semiBold, bold) }
+    }
 
 /**
  * Miuix 的字号整体收小一档。大标题和成段文字用衬线，
  * 列表标签、按钮、说明保持无衬线：内容有书卷气，界面利落。
  */
+@Composable
 internal fun miuixTextStylesFor(scale: FontScale, uiFont: FontFace = FontFace.Sans): MiuixTextStyles {
     val base = defaultTextStyles()
     val factor = 0.9f * scale.scale
+    val bookSerif = BookSerif
     fun TextStyle.plain() = scaledBy(factor).let {
-        if (uiFont == FontFace.Serif) it.copy(fontFamily = BookSerif) else it
+        if (uiFont == FontFace.Serif) it.copy(fontFamily = bookSerif) else it
     }
     fun TextStyle.serif() = scaledBy(factor).copy(
-        fontFamily = BookSerif,
+        fontFamily = bookSerif,
         fontWeight = FontWeight.Normal,
     )
     return defaultTextStyles(
@@ -240,14 +243,14 @@ internal fun miuixTextStylesFor(scale: FontScale, uiFont: FontFace = FontFace.Sa
 
 /** 列表里的文章标题：跟文章正文同一副字，保持常规字重。 */
 internal val ArticleListTitle: TextStyle
-    @Composable @ReadOnlyComposable get() = MiuixTheme.textStyles.title4.copy(
+    @Composable get() = MiuixTheme.textStyles.title4.copy(
         fontFamily = LocalAppearance.current.articleFont.family,
         fontSize = MiuixTheme.textStyles.headline1.fontSize,
         lineHeight = MiuixTheme.textStyles.headline1.fontSize * 1.4f,
     )
 
 internal val FontFace.family: FontFamily
-    get() = if (this == FontFace.Serif) BookSerif else FontFamily.SansSerif
+    @Composable get() = if (this == FontFace.Serif) BookSerif else FontFamily.SansSerif
 
 /** 把颜色按比例叠到底色上，得到不透明的淡色。 */
 private fun Color.over(base: Color, amount: Float): Color = Color(
@@ -273,12 +276,14 @@ private fun Color.lightened(): Color = Color(
     blue = blue + (1f - blue) * 0.45f,
 )
 
+@Composable
 internal fun articleBodyStyle(scale: FontScale, face: FontFace = FontFace.Serif): TextStyle = TextStyle(
     fontFamily = face.family,
     fontSize = ArticleType.scaled(ArticleType.BODY_SP, scale).sp,
     lineHeight = ArticleType.scaled(ArticleType.BODY_LINE_SP, scale).sp,
 )
 
+@Composable
 internal fun articleTitleStyle(scale: FontScale, face: FontFace = FontFace.Serif): TextStyle = TextStyle(
     fontFamily = face.family,
     fontWeight = FontWeight.Normal,
@@ -296,18 +301,7 @@ fun MobWriterTheme(
 ) {
     val dark = appearance.displayMode.isDark(androidx.compose.foundation.isSystemInDarkTheme())
     val scheme = colorsFor(appearance.palette, dark)
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as Activity).window
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
-            val controller = WindowCompat.getInsetsController(window, view)
-            val lightBars = scheme.paper.luminance() > 0.5f
-            controller.isAppearanceLightStatusBars = lightBars
-            controller.isAppearanceLightNavigationBars = lightBars
-        }
-    }
+    ThemeSystemBars(paper = scheme.paper, ink = scheme.ink)
     MiuixTheme(
         colors = miuixColorsFor(scheme, dark),
         textStyles = miuixTextStylesFor(appearance.ui, appearance.uiFont),
@@ -321,6 +315,13 @@ fun MobWriterTheme(
         )
     }
 }
+
+/**
+ * 系统栏（桌面是自绘标题栏）跟着纸色和墨色走。主题单独走这一条而不是 [dev.mobwriter.app.platform.AppPlatform.SystemBars]，
+ * 这样只套主题、没有平台实现的地方（单元测试、预览）也能画。
+ */
+@Composable
+internal expect fun ThemeSystemBars(paper: Color, ink: Color)
 
 private fun TextStyle.scaledBy(factor: Float): TextStyle = copy(
     fontSize = fontSize.scaledBy(factor),

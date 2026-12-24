@@ -1,11 +1,7 @@
 package dev.mobwriter.app.ui
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -20,11 +16,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -33,17 +25,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -53,29 +44,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.hrm.latex.parser.LatexParser
+import com.hrm.latex.parser.model.LatexNode
+import com.hrm.latex.renderer.Latex
+import com.hrm.latex.renderer.measure.LatexMeasurerState
+import com.hrm.latex.renderer.measure.rememberLatexMeasurer
+import com.hrm.latex.renderer.model.LatexConfig
+import com.hrm.latex.renderer.model.LatexTheme
 import dev.mobwriter.app.core.markdown.InlineKind
 import dev.mobwriter.app.core.markdown.InlineMarkup
 import dev.mobwriter.app.core.markdown.Presented
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.withContext
-import org.scilab.forge.jlatexmath.TeXConstants
-import org.scilab.forge.jlatexmath.TeXFormula
-import ru.noties.jlatexmath.JLatexMathAndroid
-import ru.noties.jlatexmath.awt.AndroidGraphics2D
-import java.util.concurrent.Executors
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * 公式相对正文字号取 1.21 倍。Typora 和 MarkText 都用这个比例，
@@ -83,153 +74,124 @@ import kotlin.math.sqrt
  */
 private const val MathEmScale = 1.21f
 
-private const val FormulaCacheBytes = 3 * 1024 * 1024
-private const val FormulaCacheEntries = 24
+/** 超过这些界限的公式不交给排版库，直接显示源码：深层嵌套会在排版时爆栈。 */
+internal const val FormulaMaxLength = 4_000
+internal const val FormulaMaxDepth = 48
 
-/** 只挡住极端长公式，避免一张位图吃掉过多内存。正常长公式按原尺寸绘制，不再裁成 1600px。 */
-internal const val FormulaBitmapMaxSide = 8192
-internal const val FormulaBitmapMaxPixels = 4_000_000
+private const val FormulaCheckedEntries = 256
 
-internal fun formulaBitmapScale(rawWidth: Int, rawHeight: Int): Float {
-    if (rawWidth <= 0 || rawHeight <= 0) return 1f
-    val side = min(
-        1f,
-        min(
-            FormulaBitmapMaxSide.toFloat() / rawWidth,
-            FormulaBitmapMaxSide.toFloat() / rawHeight,
-        ),
-    )
-    val pixels = rawWidth.toDouble() * rawHeight.toDouble()
-    val area = if (pixels > FormulaBitmapMaxPixels) {
-        sqrt(FormulaBitmapMaxPixels / pixels).toFloat()
-    } else {
-        1f
-    }
-    return min(side, area).coerceAtMost(1f)
-}
+private val EnvironmentPattern = Regex("""\\(begin|end)\{([^}]*)\}""")
 
-private val mathDispatcher = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "formula").apply { priority = Thread.NORM_PRIORITY - 1 }
-}.asCoroutineDispatcher()
-
-private val mathLock = Any()
-@Volatile private var mathReady = false
-
-/** 字体表在 TeXFormula 的类初始化里加载。没先 init 时失败是 Error，公式线程会把进程带走。 */
-internal fun ensureMathEngine(context: Context) {
-    if (mathReady) return
-    synchronized(mathLock) {
-        if (mathReady) return
-        JLatexMathAndroid.init(context.applicationContext)
-        mathReady = true
-    }
-}
-
-class FormulaBoard {
-    private val pictures = object : LinkedHashMap<String, FormulaPicture>(16, 0.75f, true) {}
-    private var bytes = 0
-
-    internal fun cached(key: String): FormulaPicture? = synchronized(this) { pictures[key] }
-
-    internal fun store(key: String, picture: FormulaPicture) = synchronized(this) {
-        val previous = pictures.put(key, picture)
-        if (previous != null) bytes -= previous.bytes
-        bytes += picture.bytes
-        val order = pictures.entries.iterator()
-        while (order.hasNext() && (bytes > FormulaCacheBytes || pictures.size > FormulaCacheEntries)) {
-            val eldest = order.next()
-            bytes -= eldest.value.bytes
-            order.remove()
+/** 花括号、`\left`、`\begin` 的嵌套层数，和连续的控制词（`\sqrt\sqrt…`）个数，任一超限即为过深。 */
+internal fun formulaTooComplex(tex: String): Boolean {
+    if (tex.length > FormulaMaxLength) return true
+    var braces = 0
+    var scopes = 0
+    var chain = 0
+    var index = 0
+    while (index < tex.length) {
+        val char = tex[index]
+        if (char == '\\') {
+            var end = index + 1
+            while (end < tex.length && tex[end].isLetter()) end++
+            val word = tex.substring(index + 1, end)
+            if (word.isEmpty()) {
+                chain = 0
+                index += 2
+                continue
+            }
+            if (word == "left" || word == "begin") scopes++
+            if (word == "right" || word == "end") scopes--
+            chain++
+            if (scopes > FormulaMaxDepth || chain > FormulaMaxDepth) return true
+            index = end
+            continue
         }
+        if (char == '{') braces++
+        if (char == '}') braces--
+        if (braces > FormulaMaxDepth) return true
+        if (!char.isWhitespace()) chain = 0
+        index++
     }
+    return false
 }
 
-internal class FormulaPicture(
-    val bitmap: ImageBitmap,
+private fun environmentsBalanced(tex: String): Boolean {
+    val open = ArrayList<String>()
+    for (match in EnvironmentPattern.findAll(tex)) {
+        val name = match.groupValues[2]
+        if (match.groupValues[1] == "begin") open.add(name)
+        else if (open.removeLastOrNull() != name) return false
+    }
+    return open.isEmpty()
+}
+
+private fun LatexNode.hasUnrenderable(depth: Int = 0): Boolean =
+    this is LatexNode.Command || this is LatexNode.Error ||
+        (depth < 64 && children().any { it.hasUnrenderable(depth + 1) })
+
+/** 解析无错误、没有不认识的命令时才排版。 */
+internal fun formulaRenderable(tex: String): Boolean =
+    tex.isNotBlank() && !formulaTooComplex(tex) && environmentsBalanced(tex) && runCatching {
+        val parsed = LatexParser().parseWithDiagnostics(tex)
+        parsed.errors.isEmpty() && !parsed.document.hasUnrenderable()
+    }.getOrDefault(false)
+
+/** 量好尺寸、可以直接画的公式。[source] 是公式源码，[rendered] 是交给排版库的写法。 */
+internal class FormulaBox(
+    val source: String,
+    val rendered: String,
     val widthPx: Int,
     val heightPx: Int,
     val baselinePx: Int,
-    val bytes: Int,
 )
 
-private fun renderFormula(
-    latex: String,
-    emPx: Float,
-    display: Boolean,
-    color: Int,
-    board: FormulaBoard,
-    context: Context,
-): FormulaPicture? {
-    val source = latex.trim()
-    if (source.isEmpty()) return null
-    ensureMathEngine(context)
-    val key = (if (display) "D" else "T") + ":" + emPx.roundToInt() + ":" + color + ":" + source
-    board.cached(key)?.let { return it }
-    val picture = try {
-        val icon = fittedIcon(source, emPx, display, color)
-        val pad = 1
-        val width = (icon.iconWidth + pad * 2).coerceAtLeast(1)
-        val height = (icon.iconHeight + pad * 2).coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bitmap.density = Bitmap.DENSITY_NONE
-        bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
-        val canvas = Canvas(bitmap)
-        canvas.translate(pad.toFloat(), pad.toFloat())
-        val graphics = AndroidGraphics2D()
-        graphics.setCanvas(canvas)
-        icon.paintIcon(null, graphics, 0, 0)
-        val baseline = (pad + icon.iconHeight - icon.iconDepth).coerceIn(0, height)
-        FormulaPicture(bitmap.asImageBitmap(), width, height, baseline, width * height * 4)
-    } catch (_: Throwable) {
-        null
+/** 记住哪些公式能排版，滑动时不重复解析。 */
+class FormulaBoard {
+    private val checked = LinkedHashMap<String, Boolean>()
+
+    private fun renderable(source: String): Boolean = checked[source] ?: formulaRenderable(source).also { result ->
+        if (checked.size >= FormulaCheckedEntries) checked.remove(checked.keys.first())
+        checked[source] = result
     }
-    if (picture != null) board.store(key, picture)
-    return picture
-}
 
-private fun texIcon(source: String, emPx: Float, display: Boolean, color: Int) =
-    TeXFormula(source).TeXIconBuilder()
-        .setStyle(if (display) TeXConstants.STYLE_DISPLAY else TeXConstants.STYLE_TEXT)
-        .setSize(emPx.coerceAtLeast(1f))
-        .setTrueValues(true)
-        .setFGColor(ru.noties.jlatexmath.awt.Color(color))
-        .build()
-
-/** 超过内存上限时按比例缩小字号重绘，整条公式都在位图里，而不是从右侧裁掉。 */
-private fun fittedIcon(source: String, emPx: Float, display: Boolean, color: Int): org.scilab.forge.jlatexmath.TeXIcon {
-    var size = emPx.coerceAtLeast(1f)
-    var icon = texIcon(source, size, display, color)
-    var guard = 0
-    while (guard++ < 4 && formulaBitmapScale(icon.iconWidth + 2, icon.iconHeight + 2) < 0.999f) {
-        val fit = formulaBitmapScale(icon.iconWidth + 2, icon.iconHeight + 2)
-        size = (size * fit * 0.98f).coerceAtLeast(1f)
-        icon = texIcon(source, size, display, color)
+    /** 不能排版时返回 null，调用方显示源码。 */
+    internal fun box(source: String, inline: Boolean, measurer: LatexMeasurerState, config: LatexConfig): FormulaBox? {
+        if (!renderable(source)) return null
+        val rendered = if (inline) "\\textstyle $source" else source
+        val measured = runCatching { measurer.measure(rendered, config, false) }.getOrNull() ?: return null
+        val width = ceil(measured.widthPx).toInt().coerceAtLeast(1)
+        val height = ceil(measured.heightPx).toInt().coerceAtLeast(1)
+        return FormulaBox(source, rendered, width, height, measured.baselinePx.roundToInt().coerceIn(0, height))
     }
-    return icon
-}
-
-private fun mathEmPx(fontPx: Float): Float = fontPx * MathEmScale
-
-@Composable
-private fun rememberMathEm(style: TextStyle): Float {
-    val density = LocalDensity.current
-    val font = if (style.fontSize == TextUnit.Unspecified) 17.sp else style.fontSize
-    return mathEmPx(with(density) { font.toPx() })
 }
 
 @Composable
-private fun formulaColor(style: TextStyle): Int =
-    (if (style.color == Color.Unspecified) Ink else style.color).toArgb()
-
-private fun Color.toArgb(): Int {
-    return ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24) or
-        ((red * 255f).roundToInt().coerceIn(0, 255) shl 16) or
-        ((green * 255f).roundToInt().coerceIn(0, 255) shl 8) or
-        (blue * 255f).roundToInt().coerceIn(0, 255)
+private fun rememberMathConfig(style: TextStyle): LatexConfig {
+    val base: TextUnit = if (style.fontSize == TextUnit.Unspecified) 17.sp else style.fontSize
+    val color = if (style.color == Color.Unspecified) Ink else style.color
+    return remember(base, color) {
+        LatexConfig(
+            fontSize = base * MathEmScale,
+            theme = LatexTheme.light(color = color, backgroundColor = Color.Transparent),
+        )
+    }
 }
 
 @Composable
 fun rememberFormulaBoard(): FormulaBoard = remember { FormulaBoard() }
+
+@Composable
+private fun FormulaCanvas(box: FormulaBox, config: LatexConfig) {
+    val density = LocalDensity.current
+    Box(
+        Modifier
+            .size(with(density) { box.widthPx.toDp() }, with(density) { box.heightPx.toDp() })
+            .semantics { contentDescription = box.source },
+    ) {
+        Latex(box.rendered, config = config, isDarkTheme = false)
+    }
+}
 
 @Composable
 fun FormulaImage(
@@ -240,34 +202,23 @@ fun FormulaImage(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val emPx = rememberMathEm(style)
-    val color = formulaColor(style)
-    val key = latex.trim() + ":" + emPx.roundToInt() + ":" + color + ":" + display
-    var picture by remember(key) { mutableStateOf(board.cached((if (display) "D" else "T") + ":" + emPx.roundToInt() + ":" + color + ":" + latex.trim())) }
-    LaunchedEffect(key) {
-        picture = withContext(mathDispatcher) { renderFormula(latex, emPx, display, color, board, context) }
+    val config = rememberMathConfig(style)
+    val measurer = rememberLatexMeasurer(config)
+    val source = latex.trim()
+    val box = remember(source, display, measurer, config, board) {
+        board.box(source, inline = !display, measurer, config)
     }
-    val image = picture
     BoxWithConstraints(
         modifier.padding(vertical = if (display) 8.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (image != null) {
+        if (box != null) {
             val maxPx = with(density) { maxWidth.toPx() }
-            val overflows = maxPx.isFinite() && maxPx > 0f && image.widthPx > maxPx + 1f
+            val overflows = maxPx.isFinite() && maxPx > 0f && box.widthPx > maxPx + 1f
             if (overflows) {
-                OverflowFormula(image, latex, Modifier.fillMaxWidth())
+                OverflowFormula(box, config, Modifier.fillMaxWidth())
             } else {
-                Image(
-                    bitmap = image.bitmap,
-                    contentDescription = latex,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.size(
-                        with(density) { image.widthPx.toDp() },
-                        with(density) { image.heightPx.toDp() },
-                    ),
-                )
+                FormulaCanvas(box, config)
             }
         } else if (latex.isNotBlank()) {
             top.yukonga.miuix.kmp.basic.Text(
@@ -285,11 +236,10 @@ fun FormulaImage(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OverflowFormula(
-    picture: FormulaPicture,
-    description: String,
+    box: FormulaBox,
+    config: LatexConfig,
     modifier: Modifier,
 ) {
-    val density = LocalDensity.current
     val scroll = rememberScrollState()
     val background = Paper
     val moreOnRight = scroll.maxValue > 0 && scroll.value < scroll.maxValue
@@ -319,19 +269,11 @@ private fun OverflowFormula(
             },
     ) {
         CompositionLocalProvider(
-            LocalOverscrollConfiguration provides null,
+            LocalOverscrollFactory provides null,
             LocalLayoutDirection provides LayoutDirection.Ltr,
         ) {
             Box(Modifier.horizontalScroll(scroll)) {
-                Image(
-                    bitmap = picture.bitmap,
-                    contentDescription = description,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.size(
-                        with(density) { picture.widthPx.toDp() },
-                        with(density) { picture.heightPx.toDp() },
-                    ),
-                )
+                FormulaCanvas(box, config)
             }
         }
     }
@@ -377,23 +319,13 @@ fun InlineRich(
         return
     }
     val density = LocalDensity.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val emPx = rememberMathEm(style)
-    val color = formulaColor(style)
+    val config = rememberMathConfig(style)
+    val mathMeasurer = rememberLatexMeasurer(config)
     val formulas = remember(parts) { parts.mapNotNull { (it as? InlinePiece.Math)?.latex?.trim() }.filter { it.isNotEmpty() }.distinct() }
-    val cacheKey = formulas.joinToString("\u0001") + ":" + emPx.roundToInt() + ":" + color
-    var pictures by remember(cacheKey) {
-        mutableStateOf(
-            formulas.mapNotNull { latex ->
-                board.cached("T:" + emPx.roundToInt() + ":" + color + ":" + latex)?.let { latex to it }
-            }.toMap(),
-        )
+    val boxes = remember(formulas, mathMeasurer, config, board) {
+        formulas.mapNotNull { latex -> board.box(latex, inline = true, mathMeasurer, config)?.let { latex to it } }.toMap()
     }
-    LaunchedEffect(cacheKey) {
-        pictures = withContext(mathDispatcher) {
-            formulas.mapNotNull { latex -> renderFormula(latex, emPx, display = false, color, board, context)?.let { latex to it } }.toMap()
-        }
-    }
+    val sourceStyle = SpanStyle(fontFamily = FontFamily.Monospace, color = secondary)
     val measurer = rememberTextMeasurer()
     val flowStyle = style.copy(
         lineHeightStyle = LineHeightStyle(
@@ -491,39 +423,29 @@ fun InlineRich(
                 is InlinePiece.Text -> takeText(part.text)
                 is InlinePiece.Math -> {
                     val source = part.latex.trim()
-                    val picture = pictures[source]
-                    if (picture == null) {
-                        if (source.isNotEmpty()) {
-                            val box = emPx.roundToInt().coerceAtLeast(refAscent)
-                            addSlot(Slot(width = box, ascent = (box * 0.75f).roundToInt(), descent = (box * 0.25f).roundToInt()))
-                        }
-                    } else if (picture.widthPx > maxWidth && maxWidth > 0) {
+                    val box = boxes[source]
+                    if (box == null) {
+                        // 排不了版的公式显示源码
+                        if (source.isNotEmpty()) takeText(AnnotatedString(source, sourceStyle))
+                    } else if (box.widthPx > maxWidth && maxWidth > 0) {
                         if (x > 0) closeLine()
-                        val descent = (picture.heightPx - picture.baselinePx).coerceAtLeast(0)
                         addSlot(
                             Slot(
                                 width = maxWidth,
-                                ascent = picture.baselinePx,
-                                descent = descent,
-                                picture = picture,
-                                pictureWidth = picture.widthPx,
-                                pictureHeight = picture.heightPx,
-                                label = source,
+                                ascent = box.baselinePx,
+                                descent = (box.heightPx - box.baselinePx).coerceAtLeast(0),
+                                formula = box,
                                 scrolls = true,
                             ),
                         )
                         closeLine()
                     } else {
-                        val descent = (picture.heightPx - picture.baselinePx).coerceAtLeast(0)
                         addSlot(
                             Slot(
-                                width = picture.widthPx,
-                                ascent = picture.baselinePx,
-                                descent = descent,
-                                picture = picture,
-                                pictureWidth = picture.widthPx,
-                                pictureHeight = picture.heightPx,
-                                label = source,
+                                width = box.widthPx,
+                                ascent = box.baselinePx,
+                                descent = (box.heightPx - box.baselinePx).coerceAtLeast(0),
+                                formula = box,
                             ),
                         )
                     }
@@ -535,22 +457,11 @@ fun InlineRich(
         val width = maxWidth.coerceAtLeast(constraints.minWidth)
         val placeables = slots.mapIndexed { index, slot ->
             val placeable = subcompose(index) {
-                if (slot.picture != null && slot.scrolls) {
-                    OverflowFormula(
-                        slot.picture,
-                        slot.label.orEmpty(),
-                        Modifier.fillMaxWidth(),
-                    )
-                } else if (slot.picture != null) {
-                    Image(
-                        bitmap = slot.picture.bitmap,
-                        contentDescription = slot.label,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.size(
-                            with(density) { slot.pictureWidth.toDp() },
-                            with(density) { slot.pictureHeight.toDp() },
-                        ),
-                    )
+                val formula = slot.formula
+                if (formula != null && slot.scrolls) {
+                    OverflowFormula(formula, config, Modifier.fillMaxWidth())
+                } else if (formula != null) {
+                    FormulaCanvas(formula, config)
                 } else if (slot.text != null) {
                     BasicText(
                         text = slot.text,
@@ -562,7 +473,7 @@ fun InlineRich(
                 }
             }.firstOrNull()?.measure(
                 Constraints(
-                    maxWidth = slot.width.coerceAtLeast(1) + if (slot.picture == null) 8 else 0,
+                    maxWidth = slot.width.coerceAtLeast(1) + if (slot.formula == null) 8 else 0,
                     maxHeight = if (slot.scrolls) {
                         Constraints.Infinity
                     } else {
@@ -601,14 +512,11 @@ private class Slot(
     val top: Int = 0,
     val text: AnnotatedString? = null,
     val layout: TextLayoutResult? = null,
-    val picture: FormulaPicture? = null,
-    val pictureWidth: Int = 0,
-    val pictureHeight: Int = 0,
-    val label: String? = null,
+    val formula: FormulaBox? = null,
     val scrolls: Boolean = false,
 ) {
     fun copy(left: Int = this.left, top: Int = this.top) = Slot(
-        width, ascent, descent, left, top, text, layout, picture, pictureWidth, pictureHeight, label, scrolls,
+        width, ascent, descent, left, top, text, layout, formula, scrolls,
     )
 }
 

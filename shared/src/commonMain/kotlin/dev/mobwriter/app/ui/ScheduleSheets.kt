@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import dev.mobwriter.app.core.blog.PublishSchedule
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.time.ZonedDateTime
 
 /** 选择将来的北京时间。点「下一步」只进入确认，此时还不提交文章。 */
 @Composable
@@ -26,7 +25,7 @@ internal fun SchedulePickSheet(
     var date by remember { mutableStateOf(initialDate) }
     var time by remember { mutableStateOf(initialTime) }
     val parsed = PublishSchedule.fromFields(date, time)
-    val future = parsed != null && parsed.isAfter(ZonedDateTime.now(PublishSchedule.zone))
+    val future = parsed != null && parsed.isAfter(PublishSchedule.now())
     InkSheet(
         onDismiss = onDismiss,
         title = title,

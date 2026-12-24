@@ -63,6 +63,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
+import dev.mobwriter.app.platform.WindowSnapshot
 import top.yukonga.miuix.kmp.basic.Icon
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row

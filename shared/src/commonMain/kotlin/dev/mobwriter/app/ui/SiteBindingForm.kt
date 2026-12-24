@@ -2,13 +2,13 @@ package dev.mobwriter.app.ui
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.blog.verifyHosting
 import dev.mobwriter.app.core.blog.PublishedSite
 import dev.mobwriter.app.core.github.GitHubClient
-import dev.mobwriter.app.core.github.OkHttpTransport
+import dev.mobwriter.app.core.github.KtorTransport
 import dev.mobwriter.app.core.model.BlogSettings
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
@@ -60,11 +60,11 @@ internal fun SiteBindingForm(
                         if (!busy && address.isNotBlank()) scope.launch {
                             busy = true
                             try {
-                                val client = GitHubClient(OkHttpTransport(), "")
-                                discovered = withContext(Dispatchers.IO) { PublishedSite.read(address, client::readPublicFile) }
+                                val client = GitHubClient(KtorTransport(), "")
+                                discovered = withContext(IoDispatcher) { PublishedSite.read(address, client::readPublicFile) }
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) {
-                                val raw = e.localizedMessage.orEmpty()
+                                val raw = e.message.orEmpty()
                                 error = if ("404" in raw) "该站点未安装 MobWriter 同步插件，请使用上方「免插件从博客网址导入文章」或「从 GitHub 选择仓库」。" else raw.ifBlank { "读不到站点清单，请确认已启用插件。" }
                             }
                             finally { busy = false }
@@ -98,12 +98,12 @@ internal fun SiteBindingForm(
                                     imageCompress = initial.imageCompress,
                                     imageHost = initial.imageHost,
                                 )
-                                withContext(Dispatchers.IO) {
-                                    verifyHosting(settings, GitHubClient(OkHttpTransport(), secret))
+                                withContext(IoDispatcher) {
+                                    verifyHosting(settings, GitHubClient(KtorTransport(), secret))
                                 }
                                 onSave(settings)
                             } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { error = e.localizedMessage ?: "绑定失败" }
+                            catch (e: Exception) { error = e.message ?: "绑定失败" }
                             finally { busy = false }
                         }
                     })

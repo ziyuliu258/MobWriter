@@ -1,11 +1,5 @@
 package dev.mobwriter.app.ui
 
-import dev.mobwriter.app.BuildConfig
-import android.content.ActivityNotFoundException
-import androidx.browser.customtabs.CustomTabsIntent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -20,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,17 +21,22 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.mobwriter.app.core.IoDispatcher
 import dev.mobwriter.app.core.blog.*
+import dev.mobwriter.app.core.newId
 import dev.mobwriter.app.core.github.GitHubClient
-import dev.mobwriter.app.core.github.OkHttpTransport
+import dev.mobwriter.app.core.github.KtorTransport
+import dev.mobwriter.app.platform.ImageCodec
+import dev.mobwriter.app.platform.LocalPlatform
+import dev.mobwriter.app.platform.PickKind
+import dev.mobwriter.app.platform.PickedContent
+import dev.mobwriter.app.platform.PickedFile
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.sync.*
 import dev.mobwriter.app.data.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
@@ -53,8 +51,8 @@ private const val AccountNameRule = "账号名需以字母、数字或下划线�
 
 @Composable
 internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit) {
-    val context = LocalContext.current
-    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val platform = LocalPlatform.current
+    val opened = remember { runCatching { PrivateAccountStore(platform) } }
     val store = opened.getOrNull()
     if (store == null) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -112,8 +110,8 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
         notice = ""
         scope.launch {
             try {
-                val next = withContext(Dispatchers.IO) {
-                    val base = store.officialAddress(BuildConfig.UPDATE_OWNER, BuildConfig.UPDATE_REPO)
+                val next = withContext(IoDispatcher) {
+                    val base = store.officialAddress(platform.build.updateOwner, platform.build.updateRepo)
                     val api = SyncClient(base)
                     if (register) {
                         api.register(username, password)
@@ -273,8 +271,8 @@ internal fun DraftLibraryScreen(
     onManualSetup: (() -> Unit)? = null,
     bottomBar: @Composable () -> Unit = {},
 ) {
-    val ctx = LocalContext.current
-    val library = remember { PrivateLibrary.open(ctx) }
+    val platform = LocalPlatform.current
+    val library = remember { PrivateLibrary.open(platform) }
     val generation by library.changes.collectAsState()
     val entries = remember(generation, account.scope) { library.list(account.scope) }
     val scope = rememberCoroutineScope()
@@ -286,25 +284,25 @@ internal fun DraftLibraryScreen(
             busy = true
             try { library.sync(account); status = "已同步" }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { status = e.localizedMessage ?: "已存到手机，等待同步" }
+            catch (e: Exception) { status = e.message ?: "已存到手机，等待同步" }
             finally { busy = false }
         }
     }
     LifecycleResumeEffect(account.scope) { sync(); onPauseOrDispose {} }
     fun create(kind: String, title: String = "", text: String = "") {
-        val item = library.save(account.scope, Manuscript(UUID.randomUUID().toString(), 0, kind, title, text), 0)
-        PrivateSyncWorker.schedule(ctx)
+        val item = library.save(account.scope, Manuscript(newId(), 0, kind, title, text), 0)
+        platform.schedulePrivateSync()
         open(item.doc.id)
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+    val pickMarkdown = platform.rememberFilePicker(PickKind.Text) { file ->
+        scope.launch {
             try {
-                when (val loaded = withContext(Dispatchers.IO) { readImportedMarkdown(ctx, uri) }) {
+                when (val loaded = withContext(IoDispatcher) { readImportedMarkdown(file) }) {
                     is ImportedFile.Ready -> create("manuscript", loaded.title, loaded.markdown)
                     is ImportedFile.Failed -> status = loaded.message
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
+            catch (e: Exception) { status = e.message ?: "读不到文件" }
         }
     }
     val pageTitle = if (onConnectGitHub != null) "墨哺" else "文稿与草稿"
@@ -339,7 +337,7 @@ internal fun DraftLibraryScreen(
         item {
             InkGroup("文稿与草稿") {
                 ArrowPreference(title = "新建草稿", onClick = { create("draft") })
-                ArrowPreference(title = "从手机导入 Markdown 文件", onClick = { picker.launch(arrayOf("text/*", "application/octet-stream", "application/markdown")) })
+                ArrowPreference(title = "从手机导入 Markdown 文件", onClick = pickMarkdown)
                 if (onConnectGitHub == null && onImportWeb != null) {
                     ArrowPreference(
                         title = "从博客网址导入文章",
@@ -368,7 +366,7 @@ internal fun HostingAccounts(
     back: () -> Unit,
     onPickGitHubRepo: (() -> Unit)? = null,
 ) {
-    val ctx = LocalContext.current
+    val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
     var providers by remember { mutableStateOf(emptyList<ProviderStatus>()) }
     var error by remember { mutableStateOf("") }
@@ -376,7 +374,7 @@ internal fun HostingAccounts(
     var awaitingGitHubAuth by remember { mutableStateOf(false) }
     fun refresh() { scope.launch {
         try {
-            val loaded = withContext(Dispatchers.IO) { account.api().providers() }
+            val loaded = withContext(IoDispatcher) { account.api().providers() }
             providers = loaded
             if (awaitingGitHubAuth && loaded.any { it.provider == "github" && it.linked }) {
                 awaitingGitHubAuth = false
@@ -387,9 +385,7 @@ internal fun HostingAccounts(
     } }
     fun openExternal(url: String, failureMessage: String) {
         try {
-            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url))
-        } catch (_: ActivityNotFoundException) {
-            error = "手机上没有可打开授权页的浏览器。"
+            if (!platform.openAuthPage(url)) error = "手机上没有可打开授权页的浏览器。"
         } catch (_: Exception) {
             error = failureMessage
         }
@@ -426,7 +422,7 @@ internal fun HostingAccounts(
                                 error = ""
                                 scope.launch {
                                     try {
-                                        withContext(Dispatchers.IO) { account.api().disconnect("github") }
+                                        withContext(IoDispatcher) { account.api().disconnect("github") }
                                         refresh()
                                     } catch (e: CancellationException) { throw e }
                                     catch (e: SyncError) { error = e.message ?: "解除绑定失败，请重试。" }
@@ -450,7 +446,7 @@ internal fun HostingAccounts(
                                 error = ""
                                 scope.launch {
                                     try {
-                                        val url = withContext(Dispatchers.IO) { account.api().authorize("github") }
+                                        val url = withContext(IoDispatcher) { account.api().authorize("github") }
                                         awaitingGitHubAuth = true
                                         openExternal(url, "无法打开 GitHub 授权，请重试。")
                                     } catch (e: CancellationException) { throw e }
@@ -489,10 +485,10 @@ internal fun HostingAccounts(
                             scope.launch {
                                 try {
                                     if (provider.linked) {
-                                        withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
+                                        withContext(IoDispatcher) { account.api().disconnect(provider.provider) }
                                         refresh()
                                     } else {
-                                        val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
+                                        val url = withContext(IoDispatcher) { account.api().authorize(provider.provider) }
                                         openExternal(url, "无法打开 $name 授权，请重试。")
                                     }
                                 } catch (e: CancellationException) { throw e }
@@ -530,7 +526,7 @@ internal fun GitHubRepoPicker(
     onImportPages: (String) -> Unit,
     onManual: (BlogSettings) -> Unit,
 ) {
-    val ctx = LocalContext.current
+    val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var detecting by remember { mutableStateOf<String?>(null) }
@@ -548,7 +544,7 @@ internal fun GitHubRepoPicker(
             error = ""
             unsupportedServer = false
             try {
-                val list = withContext(Dispatchers.IO) { account.api().githubRepositories() }
+                val list = withContext(IoDispatcher) { account.api().githubRepositories() }
                 installUrl = list.installUrl
                 repos = list.repositories
             } catch (e: CancellationException) {
@@ -651,9 +647,7 @@ internal fun GitHubRepoPicker(
                             title = "在 GitHub 选择仓库",
                             summary = "为 MobWriter 勾选要编辑的博客仓库",
                             onClick = {
-                                runCatching {
-                                    CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(installUrl))
-                                }
+                                runCatching { platform.openAuthPage(installUrl) }
                             },
                         )
                     }
@@ -678,10 +672,10 @@ internal fun GitHubRepoPicker(
                             manualCandidate = null
                             scope.launch {
                                 try {
-                                    val detected = withContext(Dispatchers.IO) {
+                                    val detected = withContext(IoDispatcher) {
                                         val tokenInfo = account.api().githubToken()
                                         cachedToken = tokenInfo.accessToken
-                                        val client = GitHubClient(OkHttpTransport(), tokenInfo.accessToken)
+                                        val client = GitHubClient(KtorTransport(), tokenInfo.accessToken)
                                         RepoBlogDetector.detect(client, repo, tokenInfo.accessToken)
                                     }
                                     when (detected) {
@@ -706,9 +700,7 @@ internal fun GitHubRepoPicker(
                     ArrowPreference(
                         title = "添加或调整仓库权限",
                         onClick = {
-                            runCatching {
-                                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(installUrl))
-                            }
+                            runCatching { platform.openAuthPage(installUrl) }
                         },
                     )
                 }
@@ -725,8 +717,8 @@ internal fun WebImportScreen(
     onOpenManuscript: (String) -> Unit,
     onDoneBatch: () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    val library = remember { PrivateLibrary.open(ctx) }
+    val platform = LocalPlatform.current
+    val library = remember { PrivateLibrary.open(platform) }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var urlInput by remember { mutableStateOf(initialUrl) }
@@ -747,8 +739,8 @@ internal fun WebImportScreen(
         selectedUrls.clear()
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    val client = GitHubClient(OkHttpTransport(), "")
+                val result = withContext(IoDispatcher) {
+                    val client = GitHubClient(KtorTransport(), "")
                     WebBlogImporter.discover(urlInput, client::readPublicText)
                 }
                 discovery = result
@@ -761,7 +753,7 @@ internal fun WebImportScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.localizedMessage ?: "无法读取该网页，请检查网址是否可公开访问。"
+                error = e.message ?: "无法读取该网页，请检查网址是否可公开访问。"
             } finally {
                 discovering = false
             }
@@ -806,17 +798,23 @@ internal fun WebImportScreen(
                     try {
                         val importedIds = mutableListOf<String>()
                         var skipped = 0
-                        val client = GitHubClient(OkHttpTransport(), "")
+                        val client = GitHubClient(KtorTransport(), "")
                         for ((index, target) in targets.withIndex()) {
                             progressText = "正在导入 ${index + 1} / ${targets.size}：${target.title}"
-                            val md = withContext(Dispatchers.IO) {
-                                runCatching { WebBlogImporter.importArticle(target, client::readPublicText) }.getOrNull()
+                            val md = withContext(IoDispatcher) {
+                                try {
+                                    WebBlogImporter.importArticle(target, client::readPublicText)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
                             }
                             if (md == null) {
                                 skipped++
                                 continue
                             }
-                            val id = UUID.randomUUID().toString()
+                            val id = newId()
                             library.save(
                                 account.scope,
                                 Manuscript(id, 0, "manuscript", md.title, md.markdown),
@@ -829,7 +827,7 @@ internal fun WebImportScreen(
                             progressText = ""
                             return@launch
                         }
-                        PrivateSyncWorker.schedule(ctx)
+                        platform.schedulePrivateSync()
                         if (importedIds.size == 1 && skipped == 0) {
                             onOpenManuscript(importedIds.first())
                         } else {
@@ -838,7 +836,7 @@ internal fun WebImportScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = e.localizedMessage ?: "导入文章失败，请重试。"
+                        error = e.message ?: "导入文章失败，请重试。"
                         progressText = ""
                     } finally {
                         importing = false
@@ -893,37 +891,18 @@ private sealed interface ImportedFile {
     data class Failed(val message: String) : ImportedFile
 }
 
-private fun readImportedMarkdown(context: android.content.Context, uri: android.net.Uri): ImportedFile {
-    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
-    } ?: "未命名文章"
-    val max = 2 * 1024 * 1024
-    val stream = try {
-        context.contentResolver.openInputStream(uri)
-    } catch (_: Exception) {
-        null
-    } ?: return ImportedFile.Failed("文件无法读取，请重新选择")
-    val bytes = try {
-        stream.use { input ->
-            val buffer = ByteArray(max + 1)
-            var read = 0
-            while (read < buffer.size) {
-                val chunk = input.read(buffer, read, buffer.size - read)
-                if (chunk < 0) break
-                read += chunk
-            }
-            if (read > max) return ImportedFile.Failed("文件超过 2 MiB，请换一个较小的文件。")
-            buffer.copyOf(read)
-        }
-    } catch (_: Exception) {
-        return ImportedFile.Failed("文件无法读取，请重新选择")
+private suspend fun readImportedMarkdown(file: PickedFile): ImportedFile {
+    val bytes = when (val content = file.read(2 * 1024 * 1024)) {
+        is PickedContent.Ready -> content.bytes
+        PickedContent.TooLarge -> return ImportedFile.Failed("文件超过 2 MiB，请换一个较小的文件。")
+        PickedContent.Unreadable -> return ImportedFile.Failed("文件无法读取，请重新选择")
     }
     val text = try {
         bytes.decodeToString(throwOnInvalidSequence = true)
     } catch (_: Exception) {
         return ImportedFile.Failed("文件不是有效的 UTF-8 文本，请重新选择。")
     }
-    return ImportedFile.Ready(name.removeSuffix(".md"), text)
+    return ImportedFile.Ready(file.name.ifBlank { "未命名文章" }.removeSuffix(".md"), text)
 }
 
 private sealed interface AvatarSource {
@@ -932,30 +911,14 @@ private sealed interface AvatarSource {
 }
 
 /** 先按文章插图的 12 MiB 上限读原图，再压成服务端接受的头像 data URI。 */
-private fun readAvatarSource(context: android.content.Context, uri: android.net.Uri): AvatarSource {
-    val max = ImageIntake.MAX_IMAGE_BYTES
-    val stream = try {
-        context.contentResolver.openInputStream(uri)
-    } catch (_: Exception) {
-        null
-    } ?: return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
-    val bytes = try {
-        stream.use { input ->
-            val buffer = ByteArray(max + 1)
-            var read = 0
-            while (read < buffer.size) {
-                val chunk = input.read(buffer, read, buffer.size - read)
-                if (chunk < 0) break
-                read += chunk
-            }
-            if (read > max) return AvatarSource.Rejected("头像原图超过 12 MiB，请换一张较小的图片。")
-            buffer.copyOf(read)
-        }
-    } catch (_: Exception) {
-        return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
+private suspend fun readAvatarSource(images: ImageCodec, file: PickedFile): AvatarSource {
+    val bytes = when (val content = file.read(ImageIntake.MAX_IMAGE_BYTES)) {
+        is PickedContent.Ready -> content.bytes
+        PickedContent.TooLarge -> return AvatarSource.Rejected("头像原图超过 12 MiB，请换一张较小的图片。")
+        PickedContent.Unreadable -> return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
     }
-    val encoded = encodeAvatarDataUri(bytes) ?: return AvatarSource.Rejected("这张图片无法解码，请换一张试试。")
-    if (encoded.toByteArray(Charsets.UTF_8).size > 256 * 1024) {
+    val encoded = encodeAvatarDataUri(images, bytes) ?: return AvatarSource.Rejected("这张图片无法解码，请换一张试试。")
+    if (encoded.encodeToByteArray().size > 256 * 1024) {
         return AvatarSource.Rejected("压缩后的头像仍然超过限制，请换一张较小的图片。")
     }
     return AvatarSource.Ready(encoded)
@@ -971,12 +934,12 @@ internal fun ProfileScreen(
     onSaved: (CloudAccount) -> Unit,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val platform = LocalPlatform.current
+    val opened = remember { runCatching { PrivateAccountStore(platform) } }
     val store = opened.getOrNull()
     var nickname by remember { mutableStateOf(cloud.session.nickname) }
     var username by remember { mutableStateOf(cloud.session.username) }
-    var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
+    var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(platform.images, cloud.session.avatar)) }
     var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
     // 只提交本次确实改动过的字段，避免旧设备把未改的昵称/头像覆盖到服务端较新的数据。
     var nicknameDirty by remember { mutableStateOf(false) }
@@ -990,16 +953,15 @@ internal fun ProfileScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val pickAvatar = platform.rememberFilePicker(PickKind.Image) { file ->
         avatarReading = true
         scope.launch {
-            val picked = withContext(Dispatchers.IO) { readAvatarSource(context, uri) }
+            val picked = withContext(IoDispatcher) { readAvatarSource(platform.images, file) }
             when (picked) {
                 is AvatarSource.Ready -> {
                     avatarDataUri = picked.dataUri
                     avatarDirty = true
-                    avatarPreview = decodeAvatarDataUri(picked.dataUri)
+                    avatarPreview = decodeAvatarDataUri(platform.images, picked.dataUri)
                     error = ""
                 }
                 is AvatarSource.Rejected -> error = picked.message
@@ -1033,7 +995,7 @@ internal fun ProfileScreen(
         notice = ""
         scope.launch {
             try {
-                val updated = withContext(Dispatchers.IO) {
+                val updated = withContext(IoDispatcher) {
                     cloud.api().updateProfile(
                         nickname = trimmedNickname.takeIf { nicknameDirty },
                         avatar = avatarDataUri.takeIf { avatarDirty }?.ifBlank { null },
@@ -1080,7 +1042,7 @@ internal fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     enabled = !busy && !avatarReading,
-                    onClick = { picker.launch("image/*") },
+                    onClick = pickAvatar,
                 )
             }
         }
