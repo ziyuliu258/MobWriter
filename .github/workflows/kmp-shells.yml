@@ -1,6 +1,6 @@
-# KMP 壳的构建检查：:shared 在 JVM 上跑测试，桌面壳和 Web 壳构建，iOS 壳在 macOS 上编出模拟器包。
-# Windows / Linux 只能编 iOS 的 klib，framework 链接和 xcodebuild 必须在 macOS 上做，所以 iOS 单独一个 job。
-# 不签名、不发布，只确认各端的壳能构建。
+# 各端的构建检查：Android 跑界面测试并打调试包，桌面和网页构建，Windows 打安装程序并真装真卸一次，
+# iOS 在 macOS 上链接 framework 并编出模拟器包。不签名、不发布。
+# Windows / Linux 只能编 iOS 的 klib，链接和 xcodebuild 必须在 macOS 上做。
 name: KMP shells
 
 on:
@@ -18,9 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  desktop-web:
+  android:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -28,12 +28,81 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Test shared and build the desktop and web shells
-        run: ./gradlew :shared:jvmTest :desktop:jar :web:wasmJsBrowserDistribution --build-cache
+      - uses: android-actions/setup-android@v4
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
+      - name: Test and build the Android app
+        run: ./gradlew :shared:testAndroidHostTest :app:assembleDebug :app:lintDebug --continue --build-cache
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug
+          path: app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: android-test-reports
+          path: |
+            shared/build/test-results/**/*.xml
+            app/build/reports/lint-results-*.html
 
-  ios:
+  desktop-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
+      - name: Test core and shared, build the desktop and web shells
+        run: ./gradlew :core:jvmTest :shared:jvmTest :desktop:jar :web:wasmJsBrowserDistribution --continue --build-cache
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/build/dist/wasmJs/productionExecutable
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: jvm-test-reports
+          path: "*/build/test-results/**/*.xml"
+
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
+      - name: Prepare Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          # 脚本用到 x64compatible，要 6.3 以上
+          if (-not (Test-Path $iscc) -or [version](Get-Item $iscc).VersionInfo.ProductVersion.Trim() -lt [version]'6.3') {
+            choco upgrade innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "找不到 Inno Setup 6" }
+      - name: Build the installer
+        run: .\gradlew.bat :desktop:packageInstaller --build-cache
+      - name: Install and uninstall once
+        shell: pwsh
+        run: .\desktop\installer\smoke-test.ps1 (Get-Item desktop\build\installer\MobWriter-*.exe)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: desktop/build/installer/MobWriter-*.exe
+
+  apple:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -53,3 +122,9 @@ jobs:
           xcodebuild -project iosApp.xcodeproj -scheme iosApp -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Package the macOS app
+        run: ./gradlew :desktop:packageDmg --build-cache
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: desktop/build/compose/binaries/main/dmg/*.dmg
