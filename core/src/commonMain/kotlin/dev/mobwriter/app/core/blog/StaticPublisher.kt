@@ -1,6 +1,7 @@
 package dev.mobwriter.app.core.blog
 
 import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.TextNode
 import com.fleeksoft.ksoup.safety.Safelist
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpTransport
@@ -107,6 +108,11 @@ internal class StaticPublisher(
             val tree = MarkdownParser(flavour).buildMarkdownTreeFromString(source)
             val parsed = Ksoup.parseBodyFragment(HtmlGenerator(source, tree, flavour).generateHtml(), url.toString())
             parsed.outputSettings().prettyPrint(false)
+            // 引擎认出公式后会去掉两边的 $，博客页面要靠它找到公式，补回来
+            parsed.select("span.math").forEach {
+                val mark = if (it.attr("inline") == "true") "$" else "$$"
+                it.replaceWith(TextNode(mark + it.wholeText() + mark))
+            }
             // GFM 把删除线写成带类名的 span，换回 del
             parsed.select("span.user-del").forEach { it.tagName("del") }
             val clean = Ksoup.parseBodyFragment(Ksoup.clean(parsed.body().html(), allowed, url.toString()), url.toString())
