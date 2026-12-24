@@ -15,6 +15,9 @@ import androidx.compose.ui.test.isNotSelected
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -50,6 +53,12 @@ class AppearanceSettingsTest {
         CompositionLocalProvider(LocalPlatform provides platform) {
             MobWriterTheme(appearance, content)
         }
+    }
+
+    /** 小屏上「外观」一行正好在悬浮底栏后面，先往上滑再点。 */
+    private fun openAppearance() {
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+        rule.onNodeWithText("外观").performClick()
     }
 
     @Test
@@ -133,15 +142,15 @@ class AppearanceSettingsTest {
                 }
             }
         }
-        rule.onNodeWithText("外观").performClick()
+        openAppearance()
         rule.onNodeWithText("深色").performClick()
         rule.runOnIdle { assertEquals(true, store.load().displayMode.isDark(false)) }
         rule.onNodeWithText("浅色").performClick()
         rule.runOnIdle { assertEquals(false, store.load().displayMode.isDark(true)) }
         rule.onNodeWithText("跟随系统").performClick()
         rule.onNodeWithText("界面字体大小").assertIsDisplayed()
-        rule.onNodeWithText("文章字体大小").assertIsDisplayed()
-        rule.onNodeWithText("界面上的文字会按这个大小显示。").assertIsDisplayed()
+        rule.onNodeWithText("文章字体大小").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("界面上的文字会按这个大小显示。").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("文章里的句子会按这个大小显示。").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("账户信息").assertDoesNotExist()
         rule.onNodeWithText("GitHub 令牌").assertDoesNotExist()
@@ -160,7 +169,7 @@ class AppearanceSettingsTest {
         rule.onNodeWithText("界面 标准 · 文章 130% · 墨哺").assertIsDisplayed()
         rule.onNodeWithText("账户信息").assertIsDisplayed()
 
-        rule.onNodeWithText("外观").performClick()
+        openAppearance()
         rule.onNodeWithContentDescription("界面字体大小 标准").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) {
             it(FontScale.MIN.toFloat())
         }
@@ -209,7 +218,7 @@ class AppearanceSettingsTest {
                 }
             }
         }
-        rule.onNodeWithText("外观").performClick()
+        openAppearance()
         rule.onNodeWithText("配色").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("背景").performScrollTo().assertIsDisplayed()
         rule.onNode(hasContentDescription("配色 墨哺") and isSelected()).assertExists()
