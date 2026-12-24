@@ -38,8 +38,9 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
+      # 正式包会裁剪代码，只打调试包发现不了被裁掉的类
       - name: Test and build the Android app
-        run: ./gradlew :shared:testAndroidHostTest :app:assembleDebug :app:lintDebug --continue --build-cache
+        run: ./gradlew :shared:testAndroidHostTest :app:assembleDebug :app:assembleRelease :app:lintDebug --continue --build-cache
       - uses: actions/upload-artifact@v4
         with:
           name: android-debug
