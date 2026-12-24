@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core.blog
 
+import dev.mobwriter.app.core.attempt
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.RemoteEntry
 import dev.mobwriter.app.core.model.BlogSettings
@@ -22,12 +23,12 @@ object RepoBlogDetector {
     private val astroAssetCandidates = listOf("src/assets/imgs", "src/assets/images", "src/assets")
     private val preferredWorkflows = listOf("deploy.yml", "deploy.yaml", "publish.yml", "publish.yaml", "pages.yml", "pages.yaml")
 
-    fun detect(github: GitHubClient, repo: GitHubRepository, token: String): DetectedBlog {
+    suspend fun detect(github: GitHubClient, repo: GitHubRepository, token: String): DetectedBlog {
         val defaultBranch = repo.defaultBranch.ifBlank { "main" }
         val defaultRoot = listDir(github, repo.owner, repo.name, "", defaultBranch)
         detectOnBranch(github, repo, defaultBranch, defaultRoot, token)?.let { return it }
 
-        val branches = runCatching { github.listBranches(repo.owner, repo.name) }.getOrDefault(emptyList())
+        val branches = attempt { github.listBranches(repo.owner, repo.name) }.getOrDefault(emptyList())
         val extraBranches = preferredSourceBranches
             .filter { candidate -> branches.any { it.equals(candidate, ignoreCase = true) } }
             .map { candidate -> branches.first { it.equals(candidate, ignoreCase = true) } }
@@ -51,7 +52,7 @@ object RepoBlogDetector {
         return DetectedBlog.ManualRequired(repo.owner, repo.name, defaultBranch)
     }
 
-    private fun detectOnBranch(
+    private suspend fun detectOnBranch(
         github: GitHubClient,
         repo: GitHubRepository,
         branch: String,
@@ -69,7 +70,7 @@ object RepoBlogDetector {
         return null
     }
 
-    private fun detectAtPrefix(
+    private suspend fun detectAtPrefix(
         github: GitHubClient,
         repo: GitHubRepository,
         branch: String,
@@ -157,13 +158,13 @@ object RepoBlogDetector {
         return null
     }
 
-    private fun detectFromTree(
+    private suspend fun detectFromTree(
         github: GitHubClient,
         repo: GitHubRepository,
         branch: String,
         token: String,
     ): DetectedBlog.Source? {
-        val tree = runCatching { github.listTreePaths(repo.owner, repo.name, branch) }.getOrNull() ?: return null
+        val tree = attempt { github.listTreePaths(repo.owner, repo.name, branch) }.getOrNull() ?: return null
         val mdFiles = tree.filter {
             (it.name.endsWith(".md", true) || it.name.endsWith(".mdx", true)) &&
                 !it.name.equals("README.md", true) &&
@@ -218,7 +219,7 @@ object RepoBlogDetector {
         return null
     }
 
-    private fun findAstroPostsPath(
+    private suspend fun findAstroPostsPath(
         github: GitHubClient,
         owner: String,
         repo: String,
@@ -243,7 +244,7 @@ object RepoBlogDetector {
         return contentDirs.firstOrNull()?.path
     }
 
-    private fun findAstroAssetsDir(
+    private suspend fun findAstroAssetsDir(
         github: GitHubClient,
         owner: String,
         repo: String,
@@ -260,7 +261,7 @@ object RepoBlogDetector {
         return join(SiteDefaults.ASTRO_ASSETS)
     }
 
-    private fun detectWorkflow(
+    private suspend fun detectWorkflow(
         github: GitHubClient,
         owner: String,
         repo: String,
@@ -277,7 +278,7 @@ object RepoBlogDetector {
             ?: workflows.first()
     }
 
-    private fun resolvePublishedUrl(
+    private suspend fun resolvePublishedUrl(
         github: GitHubClient,
         repo: GitHubRepository,
         branch: String,
@@ -286,7 +287,7 @@ object RepoBlogDetector {
         val hasCname = root.any { it.type == "file" && it.name.equals("CNAME", ignoreCase = true) }
         val hasIndexHtml = root.any { it.type == "file" && it.name.equals("index.html", ignoreCase = true) }
         if (hasCname) {
-            val cname = runCatching {
+            val cname = attempt {
                 github.readText(repo.owner, repo.name, "CNAME", branch).first
                     .lineSequence()
                     .map { it.trim() }
@@ -309,6 +310,6 @@ object RepoBlogDetector {
         return null
     }
 
-    private fun listDir(github: GitHubClient, owner: String, repo: String, path: String, branch: String): List<RemoteEntry> =
-        runCatching { github.listDirectory(owner, repo, path, branch) }.getOrDefault(emptyList())
+    private suspend fun listDir(github: GitHubClient, owner: String, repo: String, path: String, branch: String): List<RemoteEntry> =
+        attempt { github.listDirectory(owner, repo, path, branch) }.getOrDefault(emptyList())
 }

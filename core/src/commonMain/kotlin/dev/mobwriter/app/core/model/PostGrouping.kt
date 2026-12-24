@@ -32,7 +32,7 @@ object PostListing {
     private fun monthKey(raw: String): String? {
         val match = DATE.find(raw.trim()) ?: return null
         val (year, month, _) = match.destructured
-        return "%s-%02d".format(year, month.toInt())
+        return "$year-" + month.toInt().toString().padStart(2, '0')
     }
 
     fun group(posts: List<PostSummary>, grouping: PostGrouping): List<PostGroup> {

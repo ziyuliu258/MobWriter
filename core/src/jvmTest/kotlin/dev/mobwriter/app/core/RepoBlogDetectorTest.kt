@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.DetectedBlog
 import dev.mobwriter.app.core.blog.RepoBlogDetector
@@ -30,7 +31,7 @@ class RepoBlogDetectorTest {
     }
 
     @Test
-    fun detectsHexoBlogOnDefaultBranch() {
+    fun detectsHexoBlogOnDefaultBranch() = runBlocking<Unit> {
         val github = GitHubClient(HttpTransport { req ->
             when {
                 req.url.endsWith("/contents?ref=main") -> dirJson(
@@ -59,7 +60,7 @@ class RepoBlogDetectorTest {
     }
 
     @Test
-    fun detectsAstroBlogOnAlternateSourceBranch() {
+    fun detectsAstroBlogOnAlternateSourceBranch() = runBlocking<Unit> {
         val github = GitHubClient(HttpTransport { req ->
             when {
                 req.url.endsWith("/contents?ref=main") -> dirJson(
@@ -93,7 +94,7 @@ class RepoBlogDetectorTest {
     }
 
     @Test
-    fun fallsBackToPublishedPagesWithCname() {
+    fun fallsBackToPublishedPagesWithCname() = runBlocking<Unit> {
         val github = GitHubClient(HttpTransport { req ->
             when {
                 req.url.endsWith("/contents?ref=main") -> dirJson(
@@ -112,7 +113,7 @@ class RepoBlogDetectorTest {
     }
 
     @Test
-    fun returnsManualRequiredForPlainRepo() {
+    fun returnsManualRequiredForPlainRepo() = runBlocking<Unit> {
         val github = GitHubClient(HttpTransport { req ->
             when {
                 req.url.endsWith("/contents?ref=main") -> dirJson("README.md" to ("README.md" to "file"))
@@ -126,7 +127,7 @@ class RepoBlogDetectorTest {
     }
 
     @Test
-    fun detectsNestedBlogSubfolderAndListsPostsRecursively() {
+    fun detectsNestedBlogSubfolderAndListsPostsRecursively() = runBlocking<Unit> {
         val github = GitHubClient(HttpTransport { req ->
             when {
                 req.url.endsWith("/contents?ref=main") -> dirJson(
@@ -155,7 +156,7 @@ class RepoBlogDetectorTest {
         val source = assertIs<DetectedBlog.Source>(detected)
         assertEquals("blog/src/content/blog", source.settings.postsPath)
 
-        val posts = BlogService(github, source.settings).listPosts()
+        val posts = BlogService(github, source.settings, readLocal = { java.io.File(it).readBytes() }).listPosts()
         assertEquals(listOf("嵌套文章"), posts.map { it.title })
     }
 }

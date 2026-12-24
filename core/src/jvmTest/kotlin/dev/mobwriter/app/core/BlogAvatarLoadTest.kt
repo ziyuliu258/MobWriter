@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -35,7 +36,7 @@ class BlogAvatarLoadTest {
     private val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1, 2, 3)
 
     @Test
-    fun loadsTheThemeAvatarFromTheRepositorySource() {
+    fun loadsTheThemeAvatarFromTheRepositorySource() = runBlocking<Unit> {
         val transport = RouteTransport { request ->
             when {
                 request.url.contains("/contents/_config.liquid.yml") -> file(override)
@@ -55,7 +56,7 @@ class BlogAvatarLoadTest {
     }
 
     @Test
-    fun fallsBackToThePublicUrlWithoutSendingTheToken() {
+    fun fallsBackToThePublicUrlWithoutSendingTheToken() = runBlocking<Unit> {
         val transport = RouteTransport { request ->
             when {
                 request.url.contains("/contents/_config.liquid.yml") -> file(override)
@@ -74,13 +75,14 @@ class BlogAvatarLoadTest {
     }
 
     @Test
-    fun missingAvatarDoesNotThrow() {
+    fun missingAvatarDoesNotThrow() = runBlocking<Unit> {
         val transport = RouteTransport { missing() }
         assertNull(blog(transport).loadAvatar())
         assertNull(
             BlogService(
                 GitHubClient(transport, "token"),
                 BlogSettings(owner = "example-owner", repo = "example-blog", token = "token"),
+                readLocal = { java.io.File(it).readBytes() },
             ).loadAvatar(),
         )
     }
@@ -88,6 +90,7 @@ class BlogAvatarLoadTest {
     private fun blog(transport: HttpTransport) = BlogService(
         GitHubClient(transport, "token"),
         BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token"),
+        readLocal = { java.io.File(it).readBytes() },
     )
 
     private fun file(text: String): HttpResponse = file(text.toByteArray())
@@ -102,7 +105,7 @@ class BlogAvatarLoadTest {
 
 private class RouteTransport(private val handler: (HttpRequest) -> HttpResponse) : HttpTransport {
     val seen = mutableListOf<HttpRequest>()
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         seen += request
         return handler(request)
     }

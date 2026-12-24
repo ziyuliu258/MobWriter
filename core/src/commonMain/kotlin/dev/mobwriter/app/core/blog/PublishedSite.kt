@@ -4,11 +4,12 @@ import dev.mobwriter.app.core.markdown.parseBlocks
 import dev.mobwriter.app.core.model.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Element
-import org.jsoup.nodes.Node
-import org.jsoup.nodes.TextNode
-import java.net.URI
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
+import com.fleeksoft.ksoup.nodes.Element
+import com.fleeksoft.ksoup.nodes.Node
+import com.fleeksoft.ksoup.nodes.TextNode
+import dev.mobwriter.app.core.net.WebUri
 
 @Serializable
 data class PublishedPost(
@@ -50,14 +51,14 @@ data class PublishedSite(
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
-        fun siteRoot(url: String): URI {
-            val base = URI(url.trim().trimEnd('/') + "/").normalize()
+        fun siteRoot(url: String): WebUri {
+            val base = WebUri(url.trim().trimEnd('/') + "/").normalize()
             require(base.scheme == "https" && base.host != null && base.userInfo == null &&
                 base.rawQuery == null && base.rawFragment == null) { "请输入博客的 HTTPS 网址，可以带子目录。" }
             return base
         }
 
-        fun read(url: String, fetch: (String) -> ByteArray): PublishedSite {
+        suspend fun read(url: String, fetch: suspend (String) -> ByteArray): PublishedSite {
             val root = siteRoot(url)
             val site = json.decodeFromString<PublishedSite>(fetch(root.resolve("mobwriter/site.json").toString()).decodeToString())
             require(site.version == 1) { "请更新 MobWriter 以读取这个博客。" }
@@ -85,10 +86,10 @@ data class PublishedSite(
             it.isNotBlank() && it !in listOf(".", "..") && it.none { c -> c.isISOControl() || c == '\\' }
         }
 
-        fun articleUrl(root: URI, path: String): URI? {
+        fun articleUrl(root: WebUri, path: String): WebUri? {
             val target = root.resolve(path).normalize()
             return target.takeIf { it.scheme == root.scheme && it.rawAuthority == root.rawAuthority &&
-                it.path.startsWith(root.path) && it.userInfo == null }
+                it.path.orEmpty().startsWith(root.path.orEmpty()) && it.userInfo == null }
         }
     }
 }
@@ -109,11 +110,11 @@ internal object ArticleHtml {
         "main",
     )
 
-    fun findBody(page: org.jsoup.nodes.Document): Element? =
+    fun findBody(page: Document): Element? =
         bodySelectors.firstNotNullOfOrNull { page.selectFirst(it) }
 
     fun blocks(html: String, url: String): List<Block> {
-        val page = Jsoup.parse(html, url)
+        val page = Ksoup.parse(html, url)
         val body = findBody(page)
             ?: throw BlogException("没有找到文章正文。请在主题的正文容器上加 data-mobwriter-body。")
         body.select("script, style, nav, header, footer, button, .headerlink, [aria-hidden=true]:not(svg)").remove()
@@ -145,7 +146,7 @@ internal object ArticleHtml {
             val tex = node.selectFirst("annotation[encoding=application/x-tex]")?.wholeText()?.trim()
             if (!tex.isNullOrBlank()) return "$$tex$"
         }
-        val code = node.children().singleOrNull { it.normalName() == "code" }
+        val code = node.children().toList().singleOrNull { it.normalName() == "code" }
         if (tag == "pre" || node.hasClass("mermaid")) {
             val classes = node.classNames() + code?.classNames().orEmpty()
             val dataLang = node.attr("data-language").ifBlank { code?.attr("data-language").orEmpty() }
@@ -167,7 +168,7 @@ internal object ArticleHtml {
             "s", "del" -> "~~${children()}~~"
             "u", "sup", "sub", "mark" -> "<$tag>${children()}</$tag>"
             "blockquote" -> block(children().trim().lines().joinToString("\n") { "> $it" })
-            "ul", "ol" -> block(node.children().filter { it.normalName() == "li" }.mapIndexed { idx, li ->
+            "ul", "ol" -> block(node.children().toList().filter { it.normalName() == "li" }.mapIndexed { idx, li ->
                 (if (tag == "ol") "${idx + 1}. " else "- ") + markdown(li).trim().replace("\n", "\n  ")
             }.joinToString("\n"))
             "a" -> node.absUrl("href").takeIf(::webLink)?.let { "[${children()}]($it)" } ?: children()
@@ -176,7 +177,7 @@ internal object ArticleHtml {
             }.orEmpty()
             "code" -> "`${node.wholeText()}`"
             "table" -> {
-                val rows = node.select("tr").map { row -> row.children().map { markdown(it).trim().replace("|", "\\|") } }
+                val rows = node.select("tr").map { row -> row.children().toList().map { markdown(it).trim().replace("|", "\\|") } }
                 if (rows.isEmpty()) "" else block((listOf(rows.first(), rows.first().map { "---" }) + rows.drop(1))
                     .joinToString("\n") { it.joinToString(" | ", "| ", " |") })
             }

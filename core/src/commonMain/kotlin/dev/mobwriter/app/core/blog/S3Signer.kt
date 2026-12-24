@@ -1,22 +1,20 @@
 package dev.mobwriter.app.core.blog
 
 import dev.mobwriter.app.core.github.HttpRequest
+import dev.mobwriter.app.core.hmacSha256
 import dev.mobwriter.app.core.model.BlogException
-import java.net.URI
-import java.time.Clock
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import dev.mobwriter.app.core.net.WebUri
+import dev.mobwriter.app.core.sha256Hex
+import kotlin.time.Clock
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
+import kotlinx.datetime.toLocalDateTime
 
 /**
  * 按用户填写的接口地址做路径风格的 S3 兼容 PUT。
  * 签名范围里只有这次请求的地址、区域和密钥，不写死任何服务商。
  */
 internal object S3Signer {
-    private val amzDate = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
-    private val day = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC)
-
     fun signedPut(
         endpoint: String,
         region: String,
@@ -28,7 +26,7 @@ internal object S3Signer {
         contentType: String,
         clock: Clock,
     ): HttpRequest {
-        val base = runCatching { URI(endpoint.trim()) }.getOrElse {
+        val base = runCatching { WebUri(endpoint.trim()) }.getOrElse {
             throw BlogException("图床接口地址无效。新图片仍留在文章里，正文没有改。")
         }
         if (base.scheme?.lowercase() != "https" || base.host.isNullOrBlank() || !base.userInfo.isNullOrBlank() ||
@@ -36,7 +34,7 @@ internal object S3Signer {
         ) {
             throw BlogException("图床接口地址必须是不带账号的 HTTPS。新图片仍留在文章里，正文没有改。")
         }
-        val prefix = base.path.trim('/')
+        val prefix = base.path.orEmpty().trim('/')
         val segments = buildList {
             if (prefix.isNotEmpty()) addAll(prefix.split('/').filter { it.isNotEmpty() })
             add(bucket)
@@ -44,12 +42,12 @@ internal object S3Signer {
         }
         val canonicalUri = "/" + segments.joinToString("/") { ImageHosts.encodeSegment(it) }
         val portPart = if (base.port == -1) "" else ":${base.port}"
-        val hostName = base.host.lowercase()
+        val hostName = base.host.orEmpty().lowercase()
         val url = "https://$hostName$portPart$canonicalUri"
         val host = if (base.port == -1 || base.port == 443) hostName else "$hostName:${base.port}"
-        val now = clock.instant()
-        val stamp = amzDate.format(now)
-        val date = day.format(now)
+        val now = clock.now().toLocalDateTime(TimeZone.UTC)
+        val date = now.year.pad(4) + now.month.number.pad(2) + now.day.pad(2)
+        val stamp = "${date}T${now.hour.pad(2)}${now.minute.pad(2)}${now.second.pad(2)}Z"
         val payloadHash = sha256Hex(bytes)
         val canonicalHeaders = listOf(
             "content-type" to contentType.trim(),
@@ -68,9 +66,9 @@ internal object S3Signer {
             append(payloadHash)
         }
         val scope = "$date/$region/s3/aws4_request"
-        val toSign = "AWS4-HMAC-SHA256\n$stamp\n$scope\n${sha256Hex(canonical.toByteArray(Charsets.UTF_8))}"
+        val toSign = "AWS4-HMAC-SHA256\n$stamp\n$scope\n${sha256Hex(canonical.encodeToByteArray())}"
         val signature = hmac(
-            hmac(hmac(hmac(("AWS4$secretKey").toByteArray(Charsets.UTF_8), date), region), "s3"),
+            hmac(hmac(hmac(("AWS4$secretKey").encodeToByteArray(), date), region), "s3"),
             "aws4_request",
         ).let { signingKey -> hex(hmac(signingKey, toSign)) }
         val authorization = "AWS4-HMAC-SHA256 Credential=$accessKey/$scope, SignedHeaders=$signed, Signature=$signature"
@@ -89,14 +87,7 @@ internal object S3Signer {
         )
     }
 
-    internal fun sha256Hex(bytes: ByteArray): String =
-        hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun hmac(key: ByteArray, data: String): ByteArray = hmacSha256(key, data.encodeToByteArray())
 
-    private fun hmac(key: ByteArray, data: String): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key, "HmacSHA256"))
-        return mac.doFinal(data.toByteArray(Charsets.UTF_8))
-    }
-
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 }

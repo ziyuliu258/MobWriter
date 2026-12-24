@@ -6,7 +6,7 @@ import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.BlogException
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.PostDocument
-import java.time.Clock
+import kotlin.time.Clock
 
 /**
  * 把待上传的新图片送到已配置的图床，并把正文地址换成 HTTPS。
@@ -20,7 +20,7 @@ internal class ImageUploader(
     private val clock: Clock,
 ) {
     /** 没选图床，或这篇没有新图片时，原样返回。配置不完整或上传失败则中断发布。 */
-    fun place(document: PostDocument): PostDocument {
+    suspend fun place(document: PostDocument): PostDocument {
         val pending = document.blocks.any { it is Block.Image && !it.pendingFile.isNullOrBlank() }
         if (!pending) return document
         return when (val plan = ImageHosts.plan(settings)) {
@@ -30,7 +30,7 @@ internal class ImageUploader(
         }
     }
 
-    private fun upload(document: PostDocument, target: ImageTarget): PostDocument {
+    private suspend fun upload(document: PostDocument, target: ImageTarget): PostDocument {
         val urls = linkedMapOf<String, String>()
         for (block in document.blocks) {
             if (block !is Block.Image) continue
@@ -50,7 +50,7 @@ internal class ImageUploader(
         return document.copy(blocks = blocks)
     }
 
-    private fun deliver(target: ImageTarget, fileName: String, bytes: ByteArray) {
+    private suspend fun deliver(target: ImageTarget, fileName: String, bytes: ByteArray) {
         val key = ImageHosts.objectKey(target.objectPrefix, fileName)
         when (target) {
             is ImageTarget.S3 -> putS3(target, key, fileName, bytes)
@@ -58,7 +58,7 @@ internal class ImageUploader(
         }
     }
 
-    private fun putS3(target: ImageTarget.S3, key: String, fileName: String, bytes: ByteArray) {
+    private suspend fun putS3(target: ImageTarget.S3, key: String, fileName: String, bytes: ByteArray) {
         val request = S3Signer.signedPut(
             endpoint = target.endpoint,
             region = target.region,
@@ -79,7 +79,7 @@ internal class ImageUploader(
         }
     }
 
-    private fun putGitHub(target: ImageTarget.GitHub, key: String, fileName: String, bytes: ByteArray) {
+    private suspend fun putGitHub(target: ImageTarget.GitHub, key: String, fileName: String, bytes: ByteArray) {
         val client = imageGitHub(target)
         try {
             val sha = client.existingContentSha(target.owner, target.repo, key, target.branch)

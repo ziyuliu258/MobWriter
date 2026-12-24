@@ -1,20 +1,21 @@
 package dev.mobwriter.app.core.blog
 
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.safety.Safelist
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpTransport
 import dev.mobwriter.app.core.markdown.PostCodec
 import dev.mobwriter.app.core.markdown.serializeBlocks
 import dev.mobwriter.app.core.model.*
+import dev.mobwriter.app.core.net.WebUri
+import dev.mobwriter.app.core.sha1Hex
+import dev.mobwriter.app.core.sha256Hex
+import kotlin.time.Clock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
-import org.commonmark.ext.gfm.tables.TablesExtension
-import org.commonmark.parser.Parser
-import org.commonmark.renderer.html.HtmlRenderer
-import org.jsoup.Jsoup
-import org.jsoup.safety.Safelist
-import java.net.URI
-import java.security.MessageDigest
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.html.HtmlGenerator
+import org.intellij.markdown.parser.MarkdownParser
 
 /** Update a static deployment branch in one commit, without a framework source checkout. */
 internal class StaticPublisher(
@@ -22,14 +23,14 @@ internal class StaticPublisher(
     private val settings: BlogSettings,
     private val readLocal: (String) -> ByteArray,
     private val uploads: HttpTransport,
-    private val clock: java.time.Clock,
+    private val clock: Clock,
 ) {
     private val root = PublishedSite.siteRoot(settings.siteUrl)
 
 
-    fun publish(document: PostDocument): PublishReport {
+    suspend fun publish(document: PostDocument): PublishReport {
         val destination = staticDestination(settings, github)
-        fun read(file: String) = destination.read(file)
+        suspend fun read(file: String) = destination.read(file)
         val site = PublishedSite.read(settings.siteUrl) { read("mobwriter/site.json") }
         require(site.outputDirectory == settings.outputDirectory && site.hosting == settings.hosting &&
             (site.hosting != null || site.repository == "${settings.owner}/${settings.repo}") &&
@@ -44,14 +45,14 @@ internal class StaticPublisher(
         require(PublishedSite.safeOutput(file))
         if (old == null && destination.exists(file)) throw BlogException("该网址已经被使用。")
         val url = old?.let { requireNotNull(PublishedSite.articleUrl(root, it.url)) }
-            ?: root.resolve(URI(null, null, "posts/$slug/", null))
+            ?: root.resolve(WebUri.of(null, null, null, -1, "posts/$slug/", null, null))
         val uploaded = ImageUploader(github, settings, readLocal, uploads, clock).place(document)
         val files = linkedMapOf<String, ByteArray>()
         val media = old?.assets.orEmpty().toMutableSet()
         val blocks = uploaded.blocks.map { block ->
             if (block !is Block.Image || block.pendingFile == null) block else {
                 val bytes = readLocal(block.pendingFile)
-                val asset = "mobwriter/media/${hash("SHA-256", bytes)}.webp"
+                val asset = "mobwriter/media/${sha256Hex(bytes)}.webp"
                 files[asset] = bytes
                 media.add(asset)
                 block.copy(src = root.resolve(asset).toString(), pendingFile = null)
@@ -59,15 +60,15 @@ internal class StaticPublisher(
         }
         val ready = uploaded.copy(blocks = blocks)
         val markdown = PostCodec.render(ready).encodeToByteArray()
-        val revision = hash("SHA-1", "blob ${markdown.size}\u0000".encodeToByteArray() + markdown)
+        val revision = sha1Hex("blob ${markdown.size}\u0000".encodeToByteArray() + markdown)
         val post = PublishedPost(path, url.toString(), revision, document.title, document.date, document.tags,
             document.categories, document.series, document.seriesIndex, (old?.previous.orEmpty() + listOfNotNull(old?.sha)).distinct().filter { it != revision },
             file = file, revision = if (old?.sha == revision) old.revision else (old?.revision ?: 0) + 1,
             markdown = site.publishMarkdown && old?.markdown != false, assets = media.toList())
         if (post.markdown) files["mobwriter/markdown/$revision.md"] = markdown
         val page = if (old == null) {
-            Jsoup.parse("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'></head><body><main><h1 data-mobwriter-title></h1><article data-mobwriter-body></article></main></body></html>", url.toString())
-        } else Jsoup.parse(read(file).decodeToString(), url.toString())
+            Ksoup.parse("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'></head><body><main><h1 data-mobwriter-title></h1><article data-mobwriter-body></article></main></body></html>", url.toString())
+        } else Ksoup.parse(read(file).decodeToString(), url.toString())
         page.outputSettings().prettyPrint(false)
         val body = page.selectFirst("[data-mobwriter-body]") ?: throw BlogException("找不到可更新的正文。")
         body.html(renderBody(ready, url))
@@ -79,14 +80,14 @@ internal class StaticPublisher(
         }
         files[file] = page.outerHtml().encodeToByteArray()
         if (old == null || old.title != document.title) {
-            val home = Jsoup.parse(read("index.html").decodeToString(), root.toString())
+            val home = Ksoup.parse(read("index.html").decodeToString(), root.toString())
             home.outputSettings().prettyPrint(false)
-            val existing = home.select("a[href]").filter { it.absUrl("href") == url.toString() && (old == null || it.text() == old.title) }
+            val existing = home.select("a[href]").toList().filter { it.absUrl("href") == url.toString() && (old == null || it.text() == old.title) }
             existing.forEach { it.text(document.title) }
             if (old == null && existing.isEmpty()) {
                 val links = home.selectFirst("[data-mobwriter-posts]") ?: (home.selectFirst("main") ?: home.body())
                     .prependElement("ul").attr("data-mobwriter-posts", "")
-                links.prependElement("li").appendElement("a").attr("href", url.rawPath).text(document.title)
+                links.prependElement("li").appendElement("a").attr("href", url.rawPath.orEmpty()).text(document.title)
             }
             files["index.html"] = home.outerHtml().encodeToByteArray()
         }
@@ -97,23 +98,23 @@ internal class StaticPublisher(
     }
 
     companion object {
-        private val extensions = listOf(TablesExtension.create(), StrikethroughExtension.create())
-        private val parser = Parser.builder().extensions(extensions).build()
-        private val renderer = HtmlRenderer.builder().extensions(extensions).build()
+        private val flavour = GFMFlavourDescriptor()
         private val allowed = Safelist.relaxed().addTags("u", "del", "s", "mark", "sup", "sub", "hr")
             .addAttributes("code", "class").preserveRelativeLinks(true)
 
-        internal fun renderBody(document: PostDocument, url: URI): String {
-            val html = renderer.render(parser.parse(serializeBlocks(document.blocks)))
-            val clean = Jsoup.parseBodyFragment(Jsoup.clean(html, url.toString(), allowed), url.toString())
+        internal fun renderBody(document: PostDocument, url: WebUri): String {
+            val source = serializeBlocks(document.blocks)
+            val tree = MarkdownParser(flavour).buildMarkdownTreeFromString(source)
+            val parsed = Ksoup.parseBodyFragment(HtmlGenerator(source, tree, flavour).generateHtml(), url.toString())
+            parsed.outputSettings().prettyPrint(false)
+            // GFM 把删除线写成带类名的 span，换回 del
+            parsed.select("span.user-del").forEach { it.tagName("del") }
+            val clean = Ksoup.parseBodyFragment(Ksoup.clean(parsed.body().html(), allowed, url.toString()), url.toString())
             clean.outputSettings().prettyPrint(false)
             clean.select("pre > code.language-mermaid").forEach { code ->
                 code.parent()?.addClass("mermaid")?.text(code.wholeText().trimEnd('\n'))
             }
             return clean.body().html()
         }
-
-        private fun hash(algorithm: String, bytes: ByteArray) =
-            MessageDigest.getInstance(algorithm).digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

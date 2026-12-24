@@ -3,22 +3,13 @@ package dev.mobwriter.app.core.blog
 import dev.mobwriter.app.core.model.ImageMode
 import dev.mobwriter.app.core.model.SiteDefaults
 import dev.mobwriter.app.core.model.SiteEngine
-import java.time.LocalDateTime
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 
 object HexoPaths {
-    private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-    private val isoFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
-
-    /** Hexo 的日期，形如 2026-11-14 10:05:00。 */
-    fun now(zone: ZoneId = ZoneId.of("Asia/Shanghai")): String =
-        LocalDateTime.now(zone).format(dateFormat)
+    /** Hexo 的日期，形如 2026-11-14 10:05:00，按北京时间。 */
+    fun now(): String = PublishSchedule.format(BlogTime.now(), SiteEngine.Hexo)
 
     /** Astro 要带时区的 ISO 8601，Hexo 用 [now]。 */
-    fun timestamp(engine: SiteEngine, zone: ZoneId = ZoneId.of("Asia/Shanghai")): String =
-        if (engine == SiteEngine.Astro) ZonedDateTime.now(zone).withNano(0).format(isoFormat) else now(zone)
+    fun timestamp(engine: SiteEngine): String = PublishSchedule.format(BlogTime.now(), engine)
 
     fun fileNameForTitle(title: String, extension: String = ".md"): String {
         val cleaned = title.trim()

@@ -5,11 +5,12 @@ import dev.mobwriter.app.core.model.BlogException
 import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.net.PublicUrls
 import kotlinx.serialization.json.Json
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
-import org.jsoup.parser.Parser
-import java.net.URI
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
+import com.fleeksoft.ksoup.nodes.Element
+import com.fleeksoft.ksoup.parser.Parser
+import dev.mobwriter.app.core.attempt
+import dev.mobwriter.app.core.net.WebUri
 
 data class WebArticleItem(
     val url: String,
@@ -61,7 +62,7 @@ object WebBlogImporter {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) throw BlogException("请输入博客或文章网址。")
         val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
-        val uri = runCatching { URI(withScheme).normalize() }.getOrElse {
+        val uri = runCatching { WebUri(withScheme).normalize() }.getOrElse {
             throw BlogException("网址格式无效，请检查后重试。")
         }
         val scheme = uri.scheme?.lowercase()
@@ -72,17 +73,17 @@ object WebBlogImporter {
             throw BlogException(PublicUrls.CLEARTEXT_BLOCKED)
         }
         val path = uri.path.orEmpty().ifEmpty { "/" }
-        return URI(scheme, null, uri.host, uri.port, path, uri.query, null).toString()
+        return WebUri.of(scheme, null, uri.host, uri.port, path, uri.query, null).toString()
     }
 
-    fun discover(inputUrl: String, fetch: (String) -> String): WebDiscovery {
+    suspend fun discover(inputUrl: String, fetch: suspend (String) -> String): WebDiscovery {
         val normalized = normalizeUrl(inputUrl)
-        val inputUri = URI(normalized)
-        val siteRootUri = URI(inputUri.scheme, null, inputUri.host, inputUri.port, "/", null, null)
+        val inputUri = WebUri(normalized)
+        val siteRootUri = WebUri.of(inputUri.scheme, null, inputUri.host, inputUri.port, "/", null, null)
         val siteRoot = siteRootUri.toString()
 
         val pageHtml = fetch(normalized)
-        val doc = Jsoup.parse(pageHtml, normalized)
+        val doc = Ksoup.parse(pageHtml, normalized)
         if (looksLikeSingleArticle(inputUri, doc)) {
             val item = WebArticleItem(
                 url = normalized,
@@ -103,7 +104,7 @@ object WebBlogImporter {
             val rawPath = inputUri.path.orEmpty()
             if (rawPath.isNotEmpty() && rawPath != "/" && !rawPath.endsWith(".html", ignoreCase = true)) {
                 val withSlash = rawPath.trimEnd('/') + "/"
-                add(URI(inputUri.scheme, null, inputUri.host, inputUri.port, withSlash, null, null))
+                add(WebUri.of(inputUri.scheme, null, inputUri.host, inputUri.port, withSlash, null, null))
             }
             add(siteRootUri)
         }.distinct()
@@ -120,7 +121,7 @@ object WebBlogImporter {
         val feedUrls = baseCandidates.flatMap { discoverFeedUrls(doc, it) }.distinct()
         var feedItems = emptyList<WebArticleItem>()
         for (feedUrl in feedUrls) {
-            val xml = runCatching { fetch(feedUrl) }.getOrNull() ?: continue
+            val xml = attempt { fetch(feedUrl) }.getOrNull() ?: continue
             val items = parseFeed(xml, baseCandidates.first())
             if (items.isNotEmpty()) {
                 feedItems = items
@@ -160,14 +161,14 @@ object WebBlogImporter {
         throw BlogException("没有在当前网址发现可导入的文章，可以试着直接粘贴某篇文章的链接。")
     }
 
-    fun importArticle(item: WebArticleItem, fetch: (String) -> String): ImportedMarkdown {
-        val fetchedDoc = runCatching { Jsoup.parse(fetch(item.url), item.url) }.getOrNull()
+    suspend fun importArticle(item: WebArticleItem, fetch: suspend (String) -> String): ImportedMarkdown {
+        val fetchedDoc = attempt { Ksoup.parse(fetch(item.url), item.url) }.getOrNull()
         val fetchedBody = fetchedDoc?.let { ArticleHtml.findBody(it) }
         val (doc, htmlForBlocks) = when {
             fetchedDoc != null && fetchedBody != null -> fetchedDoc to fetchedDoc.outerHtml()
             item.inlineHtml.isNotBlank() -> {
                 val wrapped = "<article data-mobwriter-body>${item.inlineHtml}</article>"
-                Jsoup.parse(wrapped, item.url) to wrapped
+                Ksoup.parse(wrapped, item.url) to wrapped
             }
             fetchedDoc != null -> fetchedDoc to fetchedDoc.outerHtml()
             else -> throw BlogException("无法读取文章内容：${item.url}")
@@ -193,7 +194,7 @@ object WebBlogImporter {
         )
     }
 
-    private fun looksLikeSingleArticle(uri: URI, doc: Document): Boolean {
+    private fun looksLikeSingleArticle(uri: WebUri, doc: Document): Boolean {
         val path = uri.path.orEmpty().trim('/')
         if (path.isEmpty() || path.equals("index.html", ignoreCase = true)) return false
         val segments = path.split('/').filter { it.isNotEmpty() }
@@ -215,8 +216,8 @@ object WebBlogImporter {
         return body.text().trim().length >= 120
     }
 
-    private fun discoverFromSiteJson(base: URI, fetch: (String) -> String): List<WebArticleItem>? {
-        val raw = runCatching { fetch(base.resolve("mobwriter/site.json").toString()) }.getOrNull() ?: return null
+    private suspend fun discoverFromSiteJson(base: WebUri, fetch: suspend (String) -> String): List<WebArticleItem>? {
+        val raw = attempt { fetch(base.resolve("mobwriter/site.json").toString()) }.getOrNull() ?: return null
         val site = runCatching { json.decodeFromString<PublishedSite>(raw) }.getOrNull() ?: return null
         return site.posts.mapNotNull { post ->
             val resolved = PublishedSite.articleUrl(base, post.url)?.toString() ?: return@mapNotNull null
@@ -230,7 +231,7 @@ object WebBlogImporter {
         }
     }
 
-    private fun discoverFeedUrls(doc: Document, base: URI): List<String> {
+    private fun discoverFeedUrls(doc: Document, base: WebUri): List<String> {
         val linked = doc.select("link[rel=alternate]").mapNotNull { link ->
             val type = link.attr("type").lowercase()
             if ("rss" in type || "atom" in type || "xml" in type) {
@@ -244,8 +245,8 @@ object WebBlogImporter {
         return (linked + probed).distinct()
     }
 
-    private fun parseFeed(xml: String, base: URI): List<WebArticleItem> {
-        val doc = runCatching { Jsoup.parse(xml, base.toString(), Parser.xmlParser()) }.getOrNull() ?: return emptyList()
+    private fun parseFeed(xml: String, base: WebUri): List<WebArticleItem> {
+        val doc = runCatching { Ksoup.parse(xml, Parser.xmlParser(), base.toString()) }.getOrNull() ?: return emptyList()
         val seen = LinkedHashSet<String>()
         val items = mutableListOf<WebArticleItem>()
 
@@ -285,17 +286,17 @@ object WebBlogImporter {
         return items
     }
 
-    private fun discoverFromSitemaps(base: URI, fetch: (String) -> String): List<WebArticleItem> {
+    private suspend fun discoverFromSitemaps(base: WebUri, fetch: suspend (String) -> String): List<WebArticleItem> {
         val seen = LinkedHashSet<String>()
         val results = mutableListOf<WebArticleItem>()
         for (path in sitemapPaths) {
             val url = base.resolve(path).toString()
-            val xml = runCatching { fetch(url) }.getOrNull() ?: continue
-            val doc = runCatching { Jsoup.parse(xml, url, Parser.xmlParser()) }.getOrNull() ?: continue
+            val xml = attempt { fetch(url) }.getOrNull() ?: continue
+            val doc = runCatching { Ksoup.parse(xml, Parser.xmlParser(), url) }.getOrNull() ?: continue
             val childSitemaps = doc.select("sitemap > loc").map { it.text().trim() }.filter { it.isNotBlank() }.take(10)
             val docsToRead = if (childSitemaps.isNotEmpty()) {
                 childSitemaps.mapNotNull { child ->
-                    runCatching { Jsoup.parse(fetch(child), child, Parser.xmlParser()) }.getOrNull()
+                    attempt { Ksoup.parse(fetch(child), Parser.xmlParser(), child) }.getOrNull()
                 }
             } else {
                 listOf(doc)
@@ -316,17 +317,17 @@ object WebBlogImporter {
         return results
     }
 
-    private fun discoverFromArchivesAndPages(
+    private suspend fun discoverFromArchivesAndPages(
         homeDoc: Document,
-        baseCandidates: List<URI>,
-        fetch: (String) -> String,
+        baseCandidates: List<WebUri>,
+        fetch: suspend (String) -> String,
         needMorePosts: Boolean,
     ): List<WebArticleItem> {
         val primaryBase = baseCandidates.first()
         val collected = mutableListOf<WebArticleItem>()
         val seenKeys = LinkedHashSet<String>()
 
-        fun addFromDoc(doc: Document, base: URI, isArchive: Boolean = false) {
+        fun addFromDoc(doc: Document, base: WebUri, isArchive: Boolean = false) {
             for (item in extractHomepageArticles(doc, base, includeGenericLinks = isArchive)) {
                 if (seenKeys.add(articleKey(item.url))) collected += item
             }
@@ -335,12 +336,12 @@ object WebBlogImporter {
         addFromDoc(homeDoc, primaryBase, isArchive = false)
 
         // Probe common archive pages (e.g. Hexo /archives/, Astro /posts/) for full post titles and URLs.
-        val archiveDocs = mutableListOf<Pair<Document, URI>>()
+        val archiveDocs = mutableListOf<Pair<Document, WebUri>>()
         for (base in baseCandidates) {
             for (archivePath in archivePaths) {
                 val url = base.resolve(archivePath).toString()
-                val html = runCatching { fetch(url) }.getOrNull() ?: continue
-                val archiveDoc = Jsoup.parse(html, url)
+                val html = attempt { fetch(url) }.getOrNull() ?: continue
+                val archiveDoc = Ksoup.parse(html, url)
                 archiveDocs += archiveDoc to base
                 addFromDoc(archiveDoc, base, isArchive = true)
                 followPagination(archiveDoc, base, fetch, maxPages = 15) { pageDoc ->
@@ -359,12 +360,12 @@ object WebBlogImporter {
             }
             if (collected.size <= 20) {
                 val subIndexQueue = ArrayDeque<String>()
-                val visitedIndex = hashSetOf(articleKey(homeDoc.location()))
+                val visitedIndex = hashSetOf(articleKey(homeDoc.location().orEmpty()))
                 val basePrefix = primaryBase.path.orEmpty().trim('/')
                 homeDoc.select("a[href]").forEach { el ->
                     val raw = el.absUrl("href").ifBlank { el.attr("href") }
                     val resolved = resolveSameHostOrHttp(primaryBase, raw) ?: return@forEach
-                    val uri = runCatching { URI(resolved) }.getOrNull() ?: return@forEach
+                    val uri = runCatching { WebUri(resolved) }.getOrNull() ?: return@forEach
                     if (!uri.host.equals(primaryBase.host, ignoreCase = true)) return@forEach
                     val p = uri.path.orEmpty().trim('/')
                     if (basePrefix.isNotEmpty() && !p.startsWith(basePrefix, ignoreCase = true)) return@forEach
@@ -379,9 +380,9 @@ object WebBlogImporter {
                 var fetchedPages = 0
                 while (subIndexQueue.isNotEmpty() && fetchedPages < 20 && collected.size < MAX_ARTICLES) {
                     val nextUrl = subIndexQueue.removeFirst()
-                    val html = runCatching { fetch(nextUrl) }.getOrNull() ?: continue
+                    val html = attempt { fetch(nextUrl) }.getOrNull() ?: continue
                     fetchedPages++
-                    val subDoc = Jsoup.parse(html, nextUrl)
+                    val subDoc = Ksoup.parse(html, nextUrl)
                     addFromDoc(subDoc, primaryBase, isArchive = true)
                     followPagination(subDoc, primaryBase, fetch, maxPages = 5) { pageDoc ->
                         addFromDoc(pageDoc, primaryBase, isArchive = true)
@@ -392,26 +393,26 @@ object WebBlogImporter {
         return collected
     }
 
-    private fun followPagination(
+    private suspend fun followPagination(
         startDoc: Document,
-        base: URI,
-        fetch: (String) -> String,
+        base: WebUri,
+        fetch: suspend (String) -> String,
         maxPages: Int,
         onPage: (Document) -> Unit,
     ) {
-        val visited = hashSetOf(articleKey(startDoc.location()))
+        val visited = hashSetOf(articleKey(startDoc.location().orEmpty()))
         var currentDoc = startDoc
         for (step in 0 until maxPages) {
             val nextUrl = findNextPageUrl(currentDoc, base, visited) ?: break
             visited += articleKey(nextUrl)
-            val html = runCatching { fetch(nextUrl) }.getOrNull() ?: break
-            val nextDoc = Jsoup.parse(html, nextUrl)
+            val html = attempt { fetch(nextUrl) }.getOrNull() ?: break
+            val nextDoc = Ksoup.parse(html, nextUrl)
             onPage(nextDoc)
             currentDoc = nextDoc
         }
     }
 
-    private fun findNextPageUrl(doc: Document, base: URI, visited: Set<String>): String? {
+    private fun findNextPageUrl(doc: Document, base: WebUri, visited: Set<String>): String? {
         val candidates = mutableListOf<Element>()
         val firstNext: Element? = doc.selectFirst("a[rel=next][href]")
         if (firstNext != null) candidates.add(firstNext)
@@ -425,7 +426,7 @@ object WebBlogImporter {
         for (el in candidates) {
             val raw = el.absUrl("href").ifBlank { el.attr("href") }
             val resolved = resolveSameHostOrHttp(base, raw) ?: continue
-            val uri = runCatching { URI(resolved) }.getOrNull() ?: continue
+            val uri = runCatching { WebUri(resolved) }.getOrNull() ?: continue
             if (!uri.host.equals(base.host, ignoreCase = true)) continue
             if (articleKey(resolved) !in visited) return resolved
         }
@@ -434,7 +435,7 @@ object WebBlogImporter {
 
     private fun extractHomepageArticles(
         doc: Document,
-        base: URI,
+        base: WebUri,
         includeGenericLinks: Boolean = false,
     ): List<WebArticleItem> {
         val seen = LinkedHashSet<String>()
@@ -516,19 +517,19 @@ object WebBlogImporter {
     }
 
     private fun articleKey(url: String): String {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return url.trimEnd('/')
+        val uri = runCatching { WebUri(url) }.getOrNull() ?: return url.trimEnd('/')
         val cleanPath = uri.path.orEmpty().removeSuffix("index.html").trimEnd('/')
         return "${uri.host?.lowercase().orEmpty()}$cleanPath"
     }
 
     private fun isUnderPrefix(url: String, prefix: String): Boolean {
-        val path = runCatching { URI(url).path.orEmpty().trim('/') }.getOrDefault("")
+        val path = runCatching { WebUri(url).path.orEmpty().trim('/') }.getOrDefault("")
         return path.startsWith("$prefix/", ignoreCase = true)
     }
 
-    private fun resolveArticleCandidate(base: URI, rawUrl: String): String? {
+    private fun resolveArticleCandidate(base: WebUri, rawUrl: String): String? {
         val resolved = resolveSameHostOrHttp(base, rawUrl) ?: return null
-        val uri = runCatching { URI(resolved) }.getOrNull() ?: return null
+        val uri = runCatching { WebUri(resolved) }.getOrNull() ?: return null
         if (!uri.host.equals(base.host, ignoreCase = true)) return null
         val path = uri.path.orEmpty().trim('/')
         if (path.isEmpty() || path.equals("index.html", ignoreCase = true)) return null
@@ -551,13 +552,13 @@ object WebBlogImporter {
         return resolved
     }
 
-    private fun resolveSameHostOrHttp(base: URI, rawUrl: String): String? {
+    private fun resolveSameHostOrHttp(base: WebUri, rawUrl: String): String? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("javascript:", true)) return null
         val uri = runCatching { base.resolve(trimmed).normalize() }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase()
         if ((scheme != "https" && scheme != "http") || uri.host.isNullOrBlank()) return null
-        return URI(uri.scheme, null, uri.host, uri.port, uri.path, uri.query, null).toString()
+        return WebUri.of(uri.scheme, null, uri.host, uri.port, uri.path, uri.query, null).toString()
     }
 
     private fun extractTitle(doc: Document, url: String): String {
@@ -600,7 +601,7 @@ object WebBlogImporter {
     }
 
     private fun titleFromUrl(url: String): String {
-        val path = runCatching { URI(url).path.orEmpty().trim('/') }.getOrDefault("")
+        val path = runCatching { WebUri(url).path.orEmpty().trim('/') }.getOrDefault("")
         val slug = path.substringAfterLast('/').removeSuffix(".html").removeSuffix(".htm")
         return slug.ifBlank { "未命名文章" }
     }

@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.github.HttpRequest
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
@@ -24,7 +25,7 @@ class AppUpdateTest {
     private val apk = "https://github.com/example-owner/example-app/releases/download/v1.2.0/MobWriter.apk"
 
     @Test
-    fun repositorySlugRejectsPathTricks() {
+    fun repositorySlugRejectsPathTricks() = runBlocking<Unit> {
         assertTrue(AppUpdate.isRepositorySlug("example-owner"))
         assertTrue(AppUpdate.isRepositorySlug("example.app"))
         assertFalse(AppUpdate.isRepositorySlug("owner/repo"))
@@ -35,7 +36,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun higherManifestVersionInstallsTheApk() {
+    fun higherManifestVersionInstallsTheApk() = runBlocking<Unit> {
         val choice = AppUpdate.choose(1, "1.0.0", release(), UpdateManifest(4, "1.2.0", "MobWriter.apk"))
         val install = assertIs<UpdateChoice.Install>(choice)
         assertEquals("1.2.0", install.versionName)
@@ -45,7 +46,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun sameOrOlderVersionCodeIsCurrent() {
+    fun sameOrOlderVersionCodeIsCurrent() = runBlocking<Unit> {
         assertIs<UpdateChoice.UpToDate>(
             AppUpdate.choose(4, "1.2.0", release(), UpdateManifest(4, "9.0.0", "MobWriter.apk")),
         )
@@ -55,7 +56,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun missingApkOpensTheReleasePage() {
+    fun missingApkOpensTheReleasePage() = runBlocking<Unit> {
         val choice = AppUpdate.choose(
             1,
             "1.0.0",
@@ -66,7 +67,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun untrustedApkHostFallsBackToThePage() {
+    fun untrustedApkHostFallsBackToThePage() = runBlocking<Unit> {
         val hostile = release().copy(
             assets = listOf(ReleaseAsset("MobWriter.apk", "https://evil.example/MobWriter.apk")),
         )
@@ -75,7 +76,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun versionNameIsUsedWhenTheManifestIsMissing() {
+    fun versionNameIsUsedWhenTheManifestIsMissing() = runBlocking<Unit> {
         val newer = AppUpdate.choose(1, "1.0.0", release().copy(versionName = "1.2.0"), null)
         assertIs<UpdateChoice.Install>(newer)
         val same = AppUpdate.choose(1, "1.2.0", release().copy(versionName = "1.2"), null)
@@ -85,14 +86,14 @@ class AppUpdateTest {
     }
 
     @Test
-    fun directInstallAsksOnceThenOpensThePage() {
+    fun directInstallAsksOnceThenOpensThePage() = runBlocking<Unit> {
         assertEquals(DirectInstallStep.Download, AppUpdate.directInstallStep(canInstallPackages = true, alreadyAskedPermission = false))
         assertEquals(DirectInstallStep.AskPermission, AppUpdate.directInstallStep(false, false))
         assertEquals(DirectInstallStep.OpenPage, AppUpdate.directInstallStep(false, true))
     }
 
     @Test
-    fun artifactUrlsStayOnGitHub() {
+    fun artifactUrlsStayOnGitHub() = runBlocking<Unit> {
         assertTrue(AppUpdate.isAllowedArtifactUrl(apk))
         assertTrue(AppUpdate.isAllowedArtifactUrl("https://release-assets.githubusercontent.com/path"))
         assertTrue(AppUpdate.isAllowedPageUrl(page))
@@ -104,7 +105,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun parsesReleaseAndManifest() {
+    fun parsesReleaseAndManifest() = runBlocking<Unit> {
         val parsed = AppUpdate.parseRelease(
             """
             {"tag_name":"v1.2.0","html_url":"$page","assets":[
@@ -124,7 +125,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun lookupUsesThePublicLatestReleaseAndThenTheManifest() {
+    fun lookupUsesThePublicLatestReleaseAndThenTheManifest() = runBlocking<Unit> {
         val transport = UpdateTransport(
             listOf(
                 HttpResponse(200, releaseJson().toByteArray()),
@@ -144,7 +145,7 @@ class AppUpdateTest {
     }
 
     @Test
-    fun missingLatestReleaseFallsBackToTheReleaseList() {
+    fun missingLatestReleaseFallsBackToTheReleaseList() = runBlocking<Unit> {
         val transport = UpdateTransport(
             listOf(
                 HttpResponse(404, """{"message":"Not Found"}""".toByteArray()),
@@ -157,17 +158,19 @@ class AppUpdateTest {
     }
 
     @Test
-    fun downloadRejectsUntrustedOrOversizedPayloads() {
+    fun downloadRejectsUntrustedOrOversizedPayloads() = runBlocking<Unit> {
         val transport = UpdateTransport(emptyList())
         assertFailsWith<UpdateException> {
-            ReleaseLookup(transport).download("http://github.com/example-owner/example-app/MobWriter.apk")
+            ReleaseLookup(transport).download("http://github.com/example-owner/example-app/MobWriter.apk") {}
         }
         assertEquals(0, transport.seen.size)
         val bytes = byteArrayOf(0x50, 0x4B, 1, 2, 3)
         val lookup = ReleaseLookup(UpdateTransport(listOf(HttpResponse(200, bytes))))
-        assertFailsWith<UpdateException> { lookup.download(apk, maxBytes = 4) }
+        assertFailsWith<UpdateException> { lookup.download(apk, maxBytes = 4) {} }
         val again = ReleaseLookup(UpdateTransport(listOf(HttpResponse(200, bytes))))
-        assertEquals(5, again.download(apk, maxBytes = 5).size)
+        var received = 0
+        again.download(apk, maxBytes = 5) { received += it.size }
+        assertEquals(5, received)
     }
 
     private fun release() = PublishedRelease(
@@ -191,7 +194,7 @@ class AppUpdateTest {
 private class UpdateTransport(private val responses: List<HttpResponse>) : HttpTransport {
     val seen = mutableListOf<HttpRequest>()
     private var index = 0
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         seen += request
         return responses[index++]
     }

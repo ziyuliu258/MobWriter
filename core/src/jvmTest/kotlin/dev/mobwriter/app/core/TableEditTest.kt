@@ -14,10 +14,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import org.commonmark.ext.gfm.tables.TableBlock
-import org.commonmark.ext.gfm.tables.TablesExtension
-import org.commonmark.node.Node
-import org.commonmark.parser.Parser
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 
 class TableEditTest {
     @Test
@@ -254,16 +254,10 @@ class TableEditTest {
     }
 
     private fun assertGfm(markdown: String) {
-        val parser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
-        assertTrue(hasTable(parser.parse(markdown)), markdown)
+        val tree = MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(markdown)
+        assertTrue(hasTable(tree), markdown)
     }
 
-    private fun hasTable(node: Node): Boolean {
-        var current = node.firstChild
-        while (current != null) {
-            if (current is TableBlock || hasTable(current)) return true
-            current = current.next
-        }
-        return false
-    }
+    private fun hasTable(node: ASTNode): Boolean =
+        node.children.any { it.type == GFMElementTypes.TABLE || hasTable(it) }
 }

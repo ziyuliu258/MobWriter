@@ -3,8 +3,10 @@ package dev.mobwriter.app.core.update
 import dev.mobwriter.app.core.github.HttpRequest
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
-import dev.mobwriter.app.core.github.OkHttpTransport
-import java.io.File
+import dev.mobwriter.app.core.attempt
+import dev.mobwriter.app.core.github.KtorTransport
+import dev.mobwriter.app.core.net.WebUri
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -13,7 +15,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URI
 
 class UpdateException(message: String) : Exception(message)
 
@@ -201,7 +202,7 @@ object AppUpdate {
     }
 
     private fun httpsHost(url: String): String? {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        val uri = runCatching { WebUri(url) }.getOrNull() ?: return null
         if (!uri.scheme.equals("https", ignoreCase = true)) return null
         if (!uri.userInfo.isNullOrBlank()) return null
         return uri.host?.lowercase()
@@ -218,7 +219,7 @@ object AppUpdate {
 }
 
 class ReleaseLookup(private val transport: HttpTransport) {
-    fun latest(owner: String, repo: String): PublishedRelease {
+    suspend fun latest(owner: String, repo: String): PublishedRelease {
         val response = get(AppUpdate.latestReleaseUrl(owner, repo), "application/vnd.github+json")
         val body = if (response.code == 404) {
             val listed = get(AppUpdate.releaseListUrl(owner, repo), "application/vnd.github+json")
@@ -234,48 +235,62 @@ class ReleaseLookup(private val transport: HttpTransport) {
         return release.copy(htmlUrl = page)
     }
 
-    fun manifest(release: PublishedRelease): UpdateManifest? {
+    suspend fun manifest(release: PublishedRelease): UpdateManifest? {
         val asset = release.assets.firstOrNull { it.name == "update.json" } ?: return null
         if (!AppUpdate.isAllowedArtifactUrl(asset.downloadUrl)) return null
-        val response = runCatching { get(asset.downloadUrl, "*/*") }.getOrNull() ?: return null
+        val response = attempt { get(asset.downloadUrl, "*/*") }.getOrNull() ?: return null
         if (response.code !in 200..299) return null
         return runCatching { AppUpdate.parseManifest(response.text()) }.getOrNull()
     }
 
-    fun downloadTo(url: String, destination: File, onProgress: (Float) -> Unit = {}) {
+    /** 边下边交给 [sink]，不碰文件。头几个字节不是安装包、或超过上限时抛 [UpdateException]。 */
+    suspend fun download(
+        url: String,
+        onProgress: (Float) -> Unit = {},
+        maxBytes: Long = AppUpdate.MaxApkBytes.toLong(),
+        sink: suspend (ByteArray) -> Unit,
+    ) {
         if (!AppUpdate.isAllowedArtifactUrl(url)) throw UpdateException("无法下载安装包")
-        val streaming = transport as? OkHttpTransport
+        // 先攒够文件头，认出是安装包才往外交
+        var head: ByteArray? = ByteArray(0)
+        var total = 0L
+        suspend fun flush() {
+            val bytes = head ?: return
+            if (!AppUpdate.looksLikeApk(bytes)) throw UpdateException("下载内容不是安装包")
+            head = null
+            sink(bytes)
+        }
+        suspend fun accept(chunk: ByteArray) {
+            total += chunk.size
+            if (total > maxBytes) throw UpdateException("安装包太大")
+            val pending = head
+            if (pending == null) {
+                sink(chunk)
+            } else {
+                head = pending + chunk
+                if (pending.size + chunk.size >= 8) flush()
+            }
+        }
+
+        val streaming = transport as? KtorTransport
         if (streaming != null) {
-            destination.parentFile?.mkdirs()
-            val partial = File(destination.parentFile, "${destination.name}.part")
-            if (partial.exists()) partial.delete()
             try {
-                streaming.download(url, downloadHeaders(), partial, AppUpdate.MaxApkBytes.toLong(), onProgress)
+                streaming.stream(url, downloadHeaders(), maxBytes, onProgress) { accept(it) }
+                flush()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: UpdateException) {
+                throw error
             } catch (error: Exception) {
-                partial.delete()
-                if (error is UpdateException) throw error
                 throw UpdateException(error.message ?: "无法下载安装包")
             }
-            if (!AppUpdate.looksLikeApk(partial.inputStream().use { stream ->
-                    ByteArray(8).also { stream.read(it) }
-                })) {
-                partial.delete()
-                throw UpdateException("下载内容不是安装包")
-            }
-            if (destination.exists()) destination.delete()
-            if (!partial.renameTo(destination)) throw UpdateException("无法保存安装包")
             return
         }
-        destination.writeBytes(download(url))
-        onProgress(1f)
-    }
-
-    fun download(url: String, maxBytes: Int = AppUpdate.MaxApkBytes): ByteArray {
-        if (!AppUpdate.isAllowedArtifactUrl(url)) throw UpdateException("无法下载安装包")
         val response = get(url, "*/*")
         if (response.code !in 200..299 || response.bytes.isEmpty()) throw UpdateException("无法下载安装包")
-        if (response.bytes.size > maxBytes) throw UpdateException("安装包太大")
-        return response.bytes
+        accept(response.bytes)
+        flush()
+        onProgress(1f)
     }
 
     private fun downloadHeaders(): Map<String, String> = mapOf(
@@ -283,7 +298,7 @@ class ReleaseLookup(private val transport: HttpTransport) {
         "User-Agent" to "MobWriter",
     )
 
-    private fun get(url: String, accept: String): HttpResponse =
+    private suspend fun get(url: String, accept: String): HttpResponse =
         transport.execute(
             HttpRequest(
                 method = "GET",

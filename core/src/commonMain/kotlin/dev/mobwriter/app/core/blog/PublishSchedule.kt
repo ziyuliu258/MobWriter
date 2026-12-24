@@ -2,12 +2,8 @@ package dev.mobwriter.app.core.blog
 
 import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.core.model.SiteEngine
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.number
 
 /** 已排期和已到时间的文章。已排期按上线时间从早到晚。 */
 data class ScheduleSplit(
@@ -20,63 +16,93 @@ data class ScheduleSplit(
  * 工作流模板放在应用项目里，不会自动提交到博客仓库。
  */
 object PublishSchedule {
-    val zone: ZoneId = ZoneId.of("Asia/Shanghai")
-
     const val WORKFLOW_PATH = ".github/workflows/mobwriter-schedule.yml"
     const val HEXO_TEMPLATE = "deploy/schedule.yml"
     const val ASTRO_TEMPLATE = "deploy/schedule-astro.yml"
 
-    private val hexoDateTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-    private val hexoDateMinute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-    private val isoDateTime = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
+    /** `yyyy-MM-dd HH:mm[:ss]`，没有时区。 */
+    private val hexoForm = Regex("""(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?""")
+    private val dayForm = Regex("""(\d{4})-(\d{2})-(\d{2})""")
 
-    fun now(): ZonedDateTime = ZonedDateTime.now(zone)
+    /** 带时区的 ISO 8601，末尾可以带 `[区域名]`。 */
+    private val offsetForm = Regex(
+        """(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:([Zz])|([+-])(\d{2}):(\d{2})(?::(\d{2}))?)(?:\[[^\[\]]+\])?""",
+    )
+
+    fun now(): BlogTime = BlogTime.now()
 
     /** 空字符串、无法识别的文本返回 null。没有时区的时间按北京时间理解。 */
-    fun parse(raw: String): ZonedDateTime? {
+    fun parse(raw: String): BlogTime? {
         val text = raw.trim()
         if (text.isEmpty()) return null
         parseOffset(text)?.let { return it }
-        val local = runCatching { LocalDateTime.parse(text, hexoDateTime) }.getOrNull()
-            ?: runCatching { LocalDateTime.parse(text, hexoDateMinute) }.getOrNull()
-        if (local != null) return local.atZone(zone)
-        val day = runCatching { LocalDate.parse(text, DateTimeFormatter.ISO_LOCAL_DATE) }.getOrNull() ?: return null
-        return day.atStartOfDay(zone)
+        hexoForm.matchEntire(text)?.let { match ->
+            val (year, month, day, hour, minute, second) = match.destructured
+            return wallTime(year.toInt(), month.toInt(), day.toInt(), hour.toInt(), minute.toInt(), second.ifEmpty { "0" }.toInt())
+        }
+        val match = dayForm.matchEntire(text) ?: return null
+        val (year, month, day) = match.destructured
+        return runCatching { BlogTime.of(year.toInt(), month.toInt(), day.toInt()) }.getOrNull()
+    }
+
+    /** 不带时区的写法里，超过当月天数的日子按当月最后一天算（和原来一致）。 */
+    private fun wallTime(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): BlogTime? {
+        if (month !in 1..12 || day !in 1..31) return null
+        val last = when (month) {
+            2 -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
+            4, 6, 9, 11 -> 30
+            else -> 31
+        }
+        return runCatching { BlogTime.of(year, month, minOf(day, last), hour, minute, second) }.getOrNull()
+    }
+
+    private fun parseOffset(text: String): BlogTime? {
+        val match = offsetForm.matchEntire(text) ?: return null
+        val values = match.groupValues
+        val wall = runCatching {
+            BlogTime.of(
+                values[1].toInt(), values[2].toInt(), values[3].toInt(),
+                values[4].toInt(), values[5].toInt(), values[6].ifEmpty { "0" }.toInt(),
+            )
+        }.getOrNull() ?: return null
+        var offset = 0L
+        if (values[7].isEmpty()) {
+            val hours = values[9].toInt()
+            val minutes = values[10].toInt()
+            val seconds = values[11].ifEmpty { "0" }.toInt()
+            val total = hours * 3600L + minutes * 60L + seconds
+            if (minutes > 59 || seconds > 59 || total > 18 * 3600L) return null
+            offset = if (values[8] == "-") -total else total
+        }
+        // wall 是把各字段当北京时间读出来的，换回写明的时区
+        return BlogTime.fromEpochSeconds(wall.epochSeconds + 8 * 3600L - offset)
     }
 
     /** 严格晚于 [now] 才算已排期。当前这一秒的自动时间不算。 */
-    fun isFuture(raw: String, now: ZonedDateTime = ZonedDateTime.now(zone)): Boolean {
+    fun isFuture(raw: String, now: BlogTime = now()): Boolean {
         val parsed = parse(raw) ?: return false
-        return parsed.isAfter(now.withZoneSameInstant(zone))
+        return parsed.isAfter(now)
     }
 
-    fun format(time: ZonedDateTime, engine: SiteEngine): String {
-        val shanghai = time.withZoneSameInstant(zone).withNano(0)
-        return if (engine == SiteEngine.Astro) shanghai.format(isoDateTime) else shanghai.toLocalDateTime().format(hexoDateTime)
+    fun format(time: BlogTime, engine: SiteEngine): String {
+        val clock = "${time.hour.pad(2)}:${time.minute.pad(2)}:${time.second.pad(2)}"
+        return if (engine == SiteEngine.Astro) "${time.dateText()}T$clock+08:00" else "${time.dateText()} $clock"
     }
 
     /** 留空则写成现在的北京时间；填了就原样保留，立即发布不会改掉它。 */
-    fun immediateDate(edited: String, engine: SiteEngine, now: ZonedDateTime = ZonedDateTime.now(zone)): String {
+    fun immediateDate(edited: String, engine: SiteEngine, now: BlogTime = now()): String {
         val trimmed = edited.trim()
         if (trimmed.isEmpty()) return format(now, engine)
         return trimmed
     }
 
-    fun display(time: ZonedDateTime): String {
-        val local = time.withZoneSameInstant(zone)
-        return "%d年%d月%d日 %02d:%02d（北京时间）".format(
-            local.year,
-            local.monthValue,
-            local.dayOfMonth,
-            local.hour,
-            local.minute,
-        )
-    }
+    fun display(time: BlogTime): String =
+        "${time.year}年${time.month}月${time.day}日 ${time.hour.pad(2)}:${time.minute.pad(2)}（北京时间）"
 
     fun display(raw: String): String = parse(raw)?.let(::display) ?: raw.trim()
 
     /** 日期 `yyyy-MM-dd`，时间 `HH:mm`，都按北京时间。 */
-    fun fromFields(date: String, time: String): ZonedDateTime? {
+    fun fromFields(date: String, time: String): BlogTime? {
         val day = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: return null
         val parts = time.trim().split(':')
         if (parts.size !in 2..3) return null
@@ -84,21 +110,17 @@ object PublishSchedule {
         val minute = parts[1].toIntOrNull() ?: return null
         val second = parts.getOrNull(2)?.toIntOrNull() ?: 0
         if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
-        return day.atTime(hour, minute, second).atZone(zone)
+        return BlogTime.of(day.year, day.month.number, day.day, hour, minute, second)
     }
 
     fun fieldsOf(raw: String): Pair<String, String>? {
         val time = parse(raw) ?: return null
-        val local = time.withZoneSameInstant(zone)
-        return local.toLocalDate().toString() to "%02d:%02d".format(local.hour, local.minute)
+        return time.dateText() to "${time.hour.pad(2)}:${time.minute.pad(2)}"
     }
 
-    fun suggestedFields(now: ZonedDateTime = ZonedDateTime.now(zone)): Pair<String, String> {
-        val local = now.withZoneSameInstant(zone).plusDays(1)
-        return local.toLocalDate().toString() to "09:00"
-    }
+    fun suggestedFields(now: BlogTime = now()): Pair<String, String> = now.plusDays(1).dateText() to "09:00"
 
-    fun split(posts: List<PostSummary>, now: ZonedDateTime = ZonedDateTime.now(zone)): ScheduleSplit {
+    fun split(posts: List<PostSummary>, now: BlogTime = now()): ScheduleSplit {
         val (scheduled, published) = posts.partition { isFuture(it.date, now) }
         return ScheduleSplit(scheduled.sortedBy { parse(it.date) }, published)
     }
@@ -132,9 +154,4 @@ object PublishSchedule {
 
     fun cancelConfirmation(): String =
         "取消排期后，文章会移回草稿，不会上线。这样可以避免一取消就出现在站点上。"
-
-    private fun parseOffset(text: String): ZonedDateTime? {
-        runCatching { OffsetDateTime.parse(text) }.getOrNull()?.let { return it.atZoneSameInstant(zone).withNano(0) }
-        return runCatching { ZonedDateTime.parse(text).withZoneSameInstant(zone).withNano(0) }.getOrNull()
-    }
 }

@@ -1,6 +1,6 @@
 package dev.mobwriter.app.core.blog
 
-import java.net.URI
+import dev.mobwriter.app.core.net.WebUri
 
 /**
  * 头像跟 Hexo 主题用的是同一张图。
@@ -94,8 +94,8 @@ object HexoAvatar {
     }
 
     private fun sameSitePath(site: SiteConfig, url: String): String? {
-        val image = runCatching { URI(url) }.getOrNull() ?: return null
-        val base = runCatching { URI(site.url) }.getOrNull() ?: return null
+        val image = runCatching { WebUri(url) }.getOrNull() ?: return null
+        val base = runCatching { WebUri(site.url) }.getOrNull() ?: return null
         if (image.host.isNullOrBlank() || !image.host.equals(base.host, ignoreCase = true)) return null
         return image.path
     }
@@ -130,9 +130,9 @@ object HexoAvatar {
         val base = siteUrl.trim()
         if (base.isBlank()) return sitePath
         return runCatching {
-            val parsed = URI(base)
+            val parsed = WebUri(base)
             if (parsed.scheme.isNullOrBlank() || parsed.host.isNullOrBlank()) sitePath
-            else URI(parsed.scheme, parsed.userInfo, parsed.host, parsed.port, sitePath, null, null).toASCIIString()
+            else WebUri.of(parsed.scheme, parsed.userInfo, parsed.host, parsed.port, sitePath, null, null).toASCIIString()
         }.getOrDefault(sitePath)
     }
 

@@ -13,6 +13,8 @@ kotlin {
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
             api(libs.kotlinx.datetime)
+            // SyncError 继承它的 IOException，界面要能捕获。
+            api(libs.kotlinx.io)
             implementation(libs.ktor.client.core)
             implementation(libs.ksoup)
             implementation(libs.okio)

@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
 import dev.mobwriter.app.core.github.HttpResponse
@@ -14,7 +15,7 @@ import kotlin.test.assertTrue
 
 class GitHubImageTest {
     @Test
-    fun largeFileWithoutInlineContentUsesBlob() {
+    fun largeFileWithoutInlineContentUsesBlob() = runBlocking<Unit> {
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3)
         val transport = ScriptedTransport(
             listOf(
@@ -31,7 +32,7 @@ class GitHubImageTest {
     }
 
     @Test
-    fun smallFileBase64StillDecodes() {
+    fun smallFileBase64StillDecodes() = runBlocking<Unit> {
         val payload = "hi".toByteArray()
         val encoded = Base64.getEncoder().encodeToString(payload)
         val transport = ScriptedTransport(
@@ -43,7 +44,7 @@ class GitHubImageTest {
     }
 
     @Test
-    fun cleartextImageAndFeedUrlsAreRejectedBeforeTheRequest() {
+    fun cleartextImageAndFeedUrlsAreRejectedBeforeTheRequest() = runBlocking<Unit> {
         val transport = ScriptedTransport(emptyList())
         val client = GitHubClient(transport, "token")
         val image = assertFailsWith<BlogException> { client.readPublicBytes("http://cdn.example.org/a.jpg") }
@@ -58,7 +59,7 @@ class GitHubImageTest {
 private class ScriptedTransport(private val responses: List<HttpResponse>) : HttpTransport {
     val seen = mutableListOf<HttpRequest>()
     private var index = 0
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         seen += request
         return responses[index++]
     }

@@ -276,9 +276,11 @@ internal fun tableDisplayWidth(text: String): Int {
     var width = 0
     var index = 0
     while (index < text.length) {
-        val code = text.codePointAt(index)
+        val high = text[index]
+        val paired = high.isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate()
+        val code = if (paired) 0x10000 + ((high.code - 0xD800) shl 10) + (text[index + 1].code - 0xDC00) else high.code
         width += if (isWideCodePoint(code)) 2 else 1
-        index += Character.charCount(code)
+        index += if (paired) 2 else 1
     }
     return width
 }
@@ -353,7 +355,7 @@ private fun quoteBlock(lines: List<String>): Block.Quote {
 
 private fun isRule(line: String): Boolean = line.trim() in setOf("---", "***", "___")
 
-private val imagePattern = Regex("""^!\[([^]]*)]\(([^)]+)\)\s*$""")
+private val imagePattern = Regex("""^!\[([^\]]*)\]\(([^)]+)\)\s*$""")
 
 private fun imageOf(line: String): Block.Image? {
     val match = imagePattern.matchEntire(line.trim()) ?: return null

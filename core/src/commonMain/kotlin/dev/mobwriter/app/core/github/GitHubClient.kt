@@ -1,7 +1,18 @@
 package dev.mobwriter.app.core.github
 
+import dev.mobwriter.app.core.attempt
 import dev.mobwriter.app.core.model.BlogException
+import dev.mobwriter.app.core.net.HttpTimeouts
 import dev.mobwriter.app.core.net.PublicUrls
+import dev.mobwriter.app.core.net.WebUri
+import dev.mobwriter.app.core.net.httpCall
+import dev.mobwriter.app.core.net.httpExecute
+import dev.mobwriter.app.core.net.isRedirectCode
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.contentLength
+import io.ktor.utils.io.readAvailable
+import kotlin.concurrent.Volatile
+import kotlin.io.encoding.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -12,14 +23,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
-import java.net.URLEncoder
-import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 data class HttpRequest(
     val method: String,
@@ -33,88 +36,87 @@ data class HttpRequest(
 )
 
 data class HttpResponse(val code: Int, val bytes: ByteArray) {
-    fun text(): String = bytes.toString(Charsets.UTF_8)
+    fun text(): String = bytes.decodeToString()
 }
 
 fun interface HttpTransport {
-    fun execute(request: HttpRequest): HttpResponse
+    suspend fun execute(request: HttpRequest): HttpResponse
 }
 
-class OkHttpTransport : HttpTransport {
-    private val client = OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
-        .build()
-
-    override fun execute(request: HttpRequest): HttpResponse {
-        val media = (request.contentType ?: "application/json; charset=utf-8").toMediaType()
+class KtorTransport : HttpTransport {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         val body = when (request.method) {
             "GET", "HEAD" -> null
-            else -> (request.bodyBytes ?: (request.body ?: "").toByteArray(Charsets.UTF_8)).toRequestBody(media)
+            else -> request.bodyBytes ?: (request.body ?: "").encodeToByteArray()
         }
-        var call = Request.Builder().url(request.url).apply {
-            request.headers.forEach { (name, value) -> header(name, value) }
-            method(request.method, body)
-        }.build()
+        val type = if (body == null) null else request.contentType ?: "application/json; charset=utf-8"
+        val authorized = request.headers.keys.any { it.equals("Authorization", ignoreCase = true) }
+        var url = request.url
         var hops = 0
         while (true) {
-            client.newCall(call).execute().use { response ->
-                if (!response.isRedirect || hops >= 5) {
-                    return HttpResponse(response.code, response.body?.bytes() ?: byteArrayOf())
-                }
-                val location = response.header("Location")
-                    ?: return HttpResponse(response.code, response.body?.bytes() ?: byteArrayOf())
-                hops++
-                val next = call.url.resolve(location) ?: error("重定向地址无效")
-                if (call.isHttps && !next.isHttps) error("重定向需要 HTTPS")
-                if (call.header("Authorization") != null && (next.host != call.url.host || next.port != call.url.port)) {
-                    error("授权请求被重定向到其他站点")
-                }
-                call = call.newBuilder().url(next).build()
+            val response = httpCall(request.method, url, request.headers, body, type)
+            if (!isRedirectCode(response.code) || hops >= 5) return HttpResponse(response.code, response.bytes)
+            val location = response.location ?: return HttpResponse(response.code, response.bytes)
+            hops++
+            val current = parse(url)
+            val next = resolve(current, location) ?: error("重定向地址无效")
+            val nextScheme = next.scheme?.lowercase()
+            if (current.scheme?.lowercase() == "https" && nextScheme != "https") error("重定向需要 HTTPS")
+            if (authorized && (!next.host.equals(current.host, ignoreCase = true) || port(next) != port(current))) {
+                error("授权请求被重定向到其他站点")
             }
+            url = next.toString()
         }
     }
 
-    /** 边下边写，供更新进度使用。重定向规则与 [execute] 相同。 */
-    fun download(url: String, headers: Map<String, String>, destination: File, maxBytes: Long, onProgress: (Float) -> Unit) {
-        var call = Request.Builder().url(url).apply {
-            headers.forEach { (name, value) -> header(name, value) }
-        }.build()
+    /** 边下边交给 [sink]，供更新进度使用。重定向上限与 [execute] 相同。 */
+    suspend fun stream(
+        url: String,
+        headers: Map<String, String>,
+        maxBytes: Long,
+        onProgress: (Float) -> Unit,
+        sink: suspend (ByteArray) -> Unit,
+    ) {
+        var next = url
         var hops = 0
         while (true) {
-            client.newCall(call).execute().use { response ->
-                if (response.isRedirect && hops < 5) {
-                    val location = response.header("Location") ?: error("下载被重定向但没有地址")
-                    hops++
-                    call = call.newBuilder().url(location).build()
-                    return@use
+            val location = httpExecute<String?>("GET", next, headers, null, null, HttpTimeouts()) { response ->
+                val code = response.status.value
+                if (isRedirectCode(code) && hops < 5) {
+                    return@httpExecute response.headers["Location"] ?: error("下载被重定向但没有地址")
                 }
-                if (response.code !in 200..299) error("下载失败（${response.code}）")
-                val body = response.body ?: error("下载内容为空")
-                val total = body.contentLength()
-                destination.parentFile?.mkdirs()
-                body.byteStream().use { input ->
-                    destination.outputStream().use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        var downloaded = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            downloaded += count
-                            if (downloaded > maxBytes) error("安装包太大")
-                            output.write(buffer, 0, count)
-                            if (total > 0) onProgress((downloaded.toFloat() / total).coerceIn(0f, 1f))
-                        }
-                    }
+                if (code !in 200..299) error("下载失败（$code）")
+                val total = response.contentLength() ?: -1L
+                val channel = response.bodyAsChannel()
+                val buffer = ByteArray(32 * 1024)
+                var downloaded = 0L
+                while (true) {
+                    val count = channel.readAvailable(buffer, 0, buffer.size)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    downloaded += count
+                    if (downloaded > maxBytes) error("安装包太大")
+                    sink(buffer.copyOf(count))
+                    if (total > 0) onProgress((downloaded.toFloat() / total).coerceIn(0f, 1f))
                 }
-                onProgress(1f)
-                return
-            }
+                null
+            } ?: break
+            hops++
+            next = resolve(parse(next), location)?.toString() ?: error("下载被重定向但没有地址")
         }
+        onProgress(1f)
     }
+
+    private fun parse(url: String): WebUri = WebUri(url.replace(" ", "%20"))
+
+    private fun resolve(base: WebUri, location: String): WebUri? {
+        val next = runCatching { base.resolve(location.trim().replace(" ", "%20")) }.getOrNull() ?: return null
+        val scheme = next.scheme?.lowercase()
+        return next.takeIf { (scheme == "http" || scheme == "https") && !it.host.isNullOrBlank() }
+    }
+
+    private fun port(uri: WebUri): Int =
+        if (uri.port != -1) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
 }
 
 data class RemoteEntry(val name: String, val path: String, val sha: String, val type: String)
@@ -122,13 +124,13 @@ data class RemoteEntry(val name: String, val path: String, val sha: String, val 
 class GitHubClient(
     private val transport: HttpTransport,
     token: String,
-    private val refreshToken: (() -> String?)? = null,
+    private val refreshToken: (suspend () -> String?)? = null,
 ) {
     @Volatile
     private var currentToken: String = token
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun listDirectory(owner: String, repo: String, path: String, branch: String): List<RemoteEntry> {
+    suspend fun listDirectory(owner: String, repo: String, path: String, branch: String): List<RemoteEntry> {
         val response = call("GET", contentsUrl(owner, repo, path, branch), null)
         if (response.code == 404) {
             throw BlogException("找不到目录 $path。请确认这是 Hexo 仓库，并且文章目录填写正确。", 404)
@@ -147,18 +149,18 @@ class GitHubClient(
         }
     }
 
-    fun readText(owner: String, repo: String, path: String, branch: String): Pair<String, String> {
+    suspend fun readText(owner: String, repo: String, path: String, branch: String): Pair<String, String> {
         val file = readObject(owner, repo, path, branch)
         return decodeText(file) to file.text("sha")
     }
 
-    fun readBytes(owner: String, repo: String, path: String, branch: String): ByteArray {
+    suspend fun readBytes(owner: String, repo: String, path: String, branch: String): ByteArray {
         val meta = call("GET", contentsUrl(owner, repo, path, branch), null)
         if (meta.code == 404) throw BlogException("找不到 $path", 404)
         ensure(meta)
         val file = json.parseToJsonElement(meta.text()).jsonObject
         val inline = file["content"]?.jsonPrimitive?.contentOrNull
-        if (!inline.isNullOrBlank()) return Base64.getMimeDecoder().decode(inline)
+        if (!inline.isNullOrBlank()) return mime.decode(inline)
         val sha = file.text("sha")
         if (sha.isBlank()) throw BlogException("读不到这个文件。")
         val blobUrl = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/blobs/${encode(sha)}"
@@ -168,7 +170,7 @@ class GitHubClient(
     }
 
     /** 只取已有文件的 sha。没有这个文件时返回 null，不把内容读进内存。 */
-    fun existingContentSha(owner: String, repo: String, path: String, branch: String): String? {
+    suspend fun existingContentSha(owner: String, repo: String, path: String, branch: String): String? {
         val response = call("GET", contentsUrl(owner, repo, path, branch), null)
         if (response.code == 404) return null
         ensure(response)
@@ -177,7 +179,7 @@ class GitHubClient(
         return element.text("sha").ifBlank { null }
     }
 
-    fun write(
+    suspend fun write(
         owner: String,
         repo: String,
         path: String,
@@ -188,7 +190,7 @@ class GitHubClient(
     ): String {
         val payload = buildJsonObject {
             put("message", message)
-            put("content", Base64.getEncoder().encodeToString(bytes))
+            put("content", Base64.Default.encode(bytes))
             put("branch", branch)
             if (!sha.isNullOrBlank()) put("sha", sha)
         }.toString()
@@ -201,7 +203,7 @@ class GitHubClient(
         return content?.text("sha").orEmpty().ifBlank { sha.orEmpty() }
     }
 
-    fun delete(owner: String, repo: String, path: String, message: String, branch: String, sha: String) {
+    suspend fun delete(owner: String, repo: String, path: String, message: String, branch: String, sha: String) {
         val payload = buildJsonObject {
             put("message", message)
             put("sha", sha)
@@ -212,28 +214,28 @@ class GitHubClient(
         ensure(response)
     }
 
-    fun dispatch(owner: String, repo: String, workflow: String, branch: String): Int {
+    suspend fun dispatch(owner: String, repo: String, workflow: String, branch: String): Int {
         val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/actions/workflows/${encode(workflow)}/dispatches"
         val payload = buildJsonObject { put("ref", branch) }.toString()
         return call("POST", url, payload).code
     }
 
-    fun branchHead(owner: String, repo: String, branch: String): String {
+    suspend fun branchHead(owner: String, repo: String, branch: String): String {
         val response = call("GET", "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/ref/heads/${encodePath(branch)}", null)
         ensure(response)
         return json.parseToJsonElement(response.text()).jsonObject.getValue("object").jsonObject.text("sha")
     }
 
-    fun fileExists(owner: String, repo: String, path: String, branch: String): Boolean {
+    suspend fun fileExists(owner: String, repo: String, path: String, branch: String): Boolean {
         val response = call("GET", contentsUrl(owner, repo, path, branch), null)
         if (response.code == 404) return false
         ensure(response)
         return true
     }
 
-    fun commitFiles(owner: String, repo: String, branch: String, parent: String, files: Map<String, ByteArray>, message: String) {
+    suspend fun commitFiles(owner: String, repo: String, branch: String, parent: String, files: Map<String, ByteArray>, message: String) {
         val base = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git"
-        fun api(method: String, path: String, body: JsonObject? = null): JsonObject {
+        suspend fun api(method: String, path: String, body: JsonObject? = null): JsonObject {
             val response = call(method, "$base/$path", body?.toString())
             ensure(response)
             return json.parseToJsonElement(response.text()).jsonObject
@@ -243,7 +245,7 @@ class GitHubClient(
             for ((path, bytes) in files) {
                 val blob = api("POST", "blobs", buildJsonObject {
                     put("encoding", "base64")
-                    put("content", Base64.getEncoder().encodeToString(bytes))
+                    put("content", Base64.Default.encode(bytes))
                 })
                 add(buildJsonObject { put("path", path); put("mode", "100644"); put("type", "blob"); put("sha", blob.text("sha")) })
             }
@@ -255,7 +257,7 @@ class GitHubClient(
         api("PATCH", "refs/heads/${encodePath(branch)}", buildJsonObject { put("sha", commit.text("sha")); put("force", false) })
     }
 
-    fun verifyRepository(owner: String, repo: String, branch: String) {
+    suspend fun verifyRepository(owner: String, repo: String, branch: String) {
         val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}"
         val result = call("GET", url, null)
         ensure(result)
@@ -264,7 +266,7 @@ class GitHubClient(
         ensure(call("GET", "$url/branches/${encode(branch)}", null))
     }
 
-    fun listBranches(owner: String, repo: String): List<String> {
+    suspend fun listBranches(owner: String, repo: String): List<String> {
         val response = call("GET", "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/branches?per_page=20", null)
         ensure(response)
         val element = json.parseToJsonElement(response.text())
@@ -272,7 +274,7 @@ class GitHubClient(
         return element.mapNotNull { it.jsonObject.text("name").takeIf(String::isNotBlank) }
     }
 
-    fun listTreePaths(owner: String, repo: String, branch: String): List<RemoteEntry>? {
+    suspend fun listTreePaths(owner: String, repo: String, branch: String): List<RemoteEntry>? {
         val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/trees/${encodePath(branch)}?recursive=1"
         val response = call("GET", url, null)
         if (response.code !in 200..299) return null
@@ -293,15 +295,15 @@ class GitHubClient(
         }
     }
 
-    fun readPublicFile(url: String): ByteArray {
-        require(java.net.URI(url).scheme == "https")
+    suspend fun readPublicFile(url: String): ByteArray {
+        require(WebUri(url).scheme == "https")
         val result = transport.execute(HttpRequest("GET", url, mapOf("User-Agent" to "MobWriter", "Cache-Control" to "no-cache"), null))
         if (result.code !in 200..299) throw BlogException("读不到博客页面（${result.code}）。请确认网址及博客插件。", result.code)
         return result.bytes
     }
 
     /** 读取公开网页或订阅源。明文 HTTP 只允许本机；其他 http 在发出请求前拒绝。 */
-    fun readPublicText(url: String): String {
+    suspend fun readPublicText(url: String): String {
         PublicUrls.requireFetchable(url)
         val result = transport.execute(
             HttpRequest(
@@ -320,7 +322,7 @@ class GitHubClient(
     }
 
     /** 拉取站点上的图片。不附带 GitHub 令牌。 */
-    fun readPublicBytes(url: String): ByteArray {
+    suspend fun readPublicBytes(url: String): ByteArray {
         PublicUrls.requireFetchable(url, "图片需使用 HTTPS。明文 HTTP 无法加载。")
         val response = transport.execute(
             HttpRequest(
@@ -339,7 +341,7 @@ class GitHubClient(
         return response.bytes
     }
 
-    private fun readObject(owner: String, repo: String, path: String, branch: String): JsonObject {
+    private suspend fun readObject(owner: String, repo: String, path: String, branch: String): JsonObject {
         val response = call("GET", contentsUrl(owner, repo, path, branch), null)
         if (response.code == 404) throw BlogException("找不到 $path", 404)
         ensure(response)
@@ -348,11 +350,11 @@ class GitHubClient(
         return element
     }
 
-    private fun decodeDownloaded(owner: String, repo: String, bytes: ByteArray): ByteArray {
+    private suspend fun decodeDownloaded(owner: String, repo: String, bytes: ByteArray): ByteArray {
         if (bytes.isEmpty() || bytes[0] != '{'.code.toByte()) return bytes
-        val file = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
+        val file = json.parseToJsonElement(bytes.decodeToString()).jsonObject
         val inline = file["content"]?.jsonPrimitive?.contentOrNull
-        if (!inline.isNullOrBlank()) return Base64.getMimeDecoder().decode(inline)
+        if (!inline.isNullOrBlank()) return mime.decode(inline)
         val sha = file.text("sha")
         if (sha.isBlank()) throw BlogException("读不到这个文件。")
         val blobUrl = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/blobs/${encode(sha)}"
@@ -360,12 +362,12 @@ class GitHubClient(
         ensure(raw)
         if (raw.bytes.isNotEmpty() && raw.bytes[0] == '{'.code.toByte()) {
             val nested = json.parseToJsonElement(raw.text()).jsonObject["content"]?.jsonPrimitive?.contentOrNull
-            if (!nested.isNullOrBlank()) return Base64.getMimeDecoder().decode(nested)
+            if (!nested.isNullOrBlank()) return mime.decode(nested)
         }
         return raw.bytes
     }
 
-    private fun call(
+    private suspend fun call(
         method: String,
         url: String,
         body: String?,
@@ -375,7 +377,7 @@ class GitHubClient(
             refreshToken.invoke()?.takeIf(String::isNotBlank)?.let { currentToken = it }
         }
         if (currentToken.isBlank()) throw BlogException("还没有填写 GitHub 令牌。")
-        fun executeWith(tok: String): HttpResponse = transport.execute(
+        suspend fun executeWith(tok: String): HttpResponse = transport.execute(
             HttpRequest(
                 method = method,
                 url = url,
@@ -416,18 +418,32 @@ class GitHubClient(
     private fun decodeText(file: JsonObject): String {
         val encoded = file["content"]?.jsonPrimitive?.contentOrNull
             ?: throw BlogException("这篇文件太大，手机端暂时打不开。")
-        return String(Base64.getMimeDecoder().decode(encoded), Charsets.UTF_8)
+        return mime.decode(encoded).decodeToString()
     }
 
     private fun JsonObject.text(name: String): String =
         this[name]?.jsonPrimitive?.contentOrNull.orEmpty()
 
     companion object {
+        private val mime = Base64.Mime.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
+
         fun encodePath(path: String): String =
             path.trim().trim('/').split('/').filter { it.isNotEmpty() }.joinToString("/") { encode(it) }
 
-        fun encode(value: String): String =
-            URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+        /** 与 `URLEncoder` 一致，只是空格写成 `%20`。 */
+        fun encode(value: String): String {
+            val out = StringBuilder()
+            for (byte in value.encodeToByteArray()) {
+                val code = byte.toInt() and 0xff
+                val char = code.toChar()
+                if (char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9' || char in ".-*_") {
+                    out.append(char)
+                } else {
+                    out.append('%').append(code.toString(16).uppercase().padStart(2, '0'))
+                }
+            }
+            return out.toString()
+        }
 
         fun contentsUrl(owner: String, repo: String, path: String, branch: String?): String {
             val encoded = encodePath(path)

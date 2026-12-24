@@ -1,7 +1,9 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
+import dev.mobwriter.app.core.blog.BlogTime
 import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -19,7 +21,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.URLDecoder
-import java.time.ZonedDateTime
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,10 +29,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SchedulePublishTest {
-    private val zoneNow = ZonedDateTime.of(2026, 12, 4, 12, 0, 0, 0, PublishSchedule.zone)
+    private val zoneNow = BlogTime.of(2026, 12, 4, 12, 0, 0)
 
     @Test
-    fun futureTimesUseShanghaiAndBlankImmediateDatesAreFilled() {
+    fun futureTimesUseShanghaiAndBlankImmediateDatesAreFilled() = runBlocking<Unit> {
         assertFalse(PublishSchedule.isFuture("2026-12-04 12:00:00", zoneNow))
         assertFalse(PublishSchedule.isFuture("2026-12-04 11:59:59", zoneNow))
         assertTrue(PublishSchedule.isFuture("2026-12-04 12:00:01", zoneNow))
@@ -64,7 +65,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun confirmationExplainsTheLimitAndTheMissingTemplate() {
+    fun confirmationExplainsTheLimitAndTheMissingTemplate() = runBlocking<Unit> {
         val missing = PublishSchedule.confirmation("2099年6月1日 08:30（北京时间）", SiteEngine.Hexo, workflowInstalled = false)
         assertTrue(missing.contains("站点生成时需要跳过未来日期的文章"))
         assertTrue(missing.contains("你自己的 GitHub Actions"))
@@ -83,7 +84,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun scheduleTemplatesOnlyUseSecretPlaceholders() {
+    fun scheduleTemplatesOnlyUseSecretPlaceholders() = runBlocking<Unit> {
         listOf("deploy/schedule.yml", "deploy/schedule-astro.yml").forEach { name ->
             val text = template(name)
             assertTrue(text.contains("secrets."))
@@ -96,7 +97,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun scheduledPublishWritesTheFutureDateIntoPostsAndNotAWorkflow() {
+    fun scheduledPublishWritesTheFutureDateIntoPostsAndNotAWorkflow() = runBlocking<Unit> {
         val transport = RepoTransport()
         val blog = service(transport, autoBuild = true)
         val report = blog.publish(
@@ -121,7 +122,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun rescheduleKeepsThePostAndUpdatesTheFrontMatterDate() {
+    fun rescheduleKeepsThePostAndUpdatesTheFrontMatterDate() = runBlocking<Unit> {
         val path = "source/_posts/等到那天.md"
         val transport = RepoTransport(mapOf(path to markdown("等到那天", "2099-01-02 08:30:00")))
         val blog = service(transport)
@@ -138,7 +139,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun cancelScheduleMovesTheArticleBackToDrafts() {
+    fun cancelScheduleMovesTheArticleBackToDrafts() = runBlocking<Unit> {
         val path = "source/_posts/等到那天.md"
         val transport = RepoTransport(mapOf(path to markdown("等到那天", "2099-01-02 08:30:00")))
         val blog = service(transport)
@@ -156,7 +157,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun publishNowRewritesTheDateAndStaysInPosts() {
+    fun publishNowRewritesTheDateAndStaysInPosts() = runBlocking<Unit> {
         val path = "source/_posts/等到那天.md"
         val transport = RepoTransport(mapOf(path to markdown("等到那天", "2099-01-02 08:30:00")))
         val blog = service(transport)
@@ -172,7 +173,7 @@ class SchedulePublishTest {
     }
 
     @Test
-    fun splitPullsFuturePostsOutOfThePublishedList() {
+    fun splitPullsFuturePostsOutOfThePublishedList() = runBlocking<Unit> {
         val future = summary("source/_posts/later.md", "2099-01-02 08:30:00")
         val past = summary("source/_posts/live.md", "2020-01-01 00:00:00")
         val split = PublishSchedule.split(listOf(past, future), zoneNow)
@@ -193,6 +194,7 @@ class SchedulePublishTest {
             token = "token",
             autoBuild = autoBuild,
         ),
+        readLocal = { java.io.File(it).readBytes() },
     )
 
     private fun markdown(title: String, date: String) = "---\ntitle: $title\ndate: $date\n---\n正文\n"
@@ -211,7 +213,7 @@ private class RepoTransport(initial: Map<String, String> = emptyMap()) : HttpTra
     private val files = initial.toMutableMap()
     private val shas = initial.keys.associateWith { "sha" }.toMutableMap()
 
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         val path = URLDecoder.decode(request.url.substringAfter("/contents/").substringBefore("?"), Charsets.UTF_8)
         return when (request.method) {
             "PUT" -> {

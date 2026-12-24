@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
@@ -14,7 +15,7 @@ import kotlin.test.assertTrue
 
 class IncrementalListingTest {
     @Test
-    fun onlyChangedPostsAreDownloadedAgain() {
+    fun onlyChangedPostsAreDownloadedAgain() = runBlocking<Unit> {
         val transport = RecordingTransport { request ->
             when {
                 request.url.contains("/contents/source/_posts/a.md") -> file("---\ntitle: 新标题\ndate: 2026-01-02\n---\n正文")
@@ -30,6 +31,7 @@ class IncrementalListingTest {
         val blog = BlogService(
             GitHubClient(transport, "token"),
             BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token"),
+            readLocal = { java.io.File(it).readBytes() },
         )
         val known = listOf(
             PostSummary("source/_posts/a.md", "old", "旧标题", "2026-01-02", emptyList(), emptyList()),
@@ -52,7 +54,7 @@ class IncrementalListingTest {
 
 private class RecordingTransport(private val handler: (HttpRequest) -> HttpResponse) : HttpTransport {
     val seen = mutableListOf<HttpRequest>()
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         seen += request
         return handler(request)
     }

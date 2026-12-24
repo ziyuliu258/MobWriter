@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.github.GitHubClient
@@ -22,7 +23,7 @@ import kotlin.test.assertTrue
 
 class MdxTest {
     @Test
-    fun listsMdxNextToMarkdownAndDropsTheSuffixFromABlankTitle() {
+    fun listsMdxNextToMarkdownAndDropsTheSuffixFromABlankTitle() = runBlocking<Unit> {
         val seen = mutableListOf<HttpRequest>()
         val transport = HttpTransport { request ->
             seen += request
@@ -48,10 +49,11 @@ class MdxTest {
                 else -> HttpResponse(404, """{"message":"Not Found"}""".toByteArray())
             }
         }
-        val posts = BlogService(GitHubClient(transport, "token"), astro()).listPosts()
+        val posts = BlogService(GitHubClient(transport, "token"), astro(), readLocal = { java.io.File(it).readBytes() }).listPosts()
         val drafts = BlogService(
             GitHubClient(transport, "token"),
             astro().copy(postsPath = "src/content/_drafts"),
+            readLocal = { java.io.File(it).readBytes() },
         ).listPosts()
 
         assertEquals(setOf("src/content/blog/hello.md", "src/content/blog/note.mdx"), posts.map { it.path }.toSet())
@@ -62,7 +64,7 @@ class MdxTest {
     }
 
     @Test
-    fun hexoListingSkipsMdx() {
+    fun hexoListingSkipsMdx() = runBlocking<Unit> {
         val seen = mutableListOf<HttpRequest>()
         val transport = HttpTransport { request ->
             seen += request
@@ -81,6 +83,7 @@ class MdxTest {
         val posts = BlogService(
             GitHubClient(transport, "token"),
             BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token"),
+            readLocal = { java.io.File(it).readBytes() },
         ).listPosts()
 
         assertEquals(listOf("source/_posts/hello.md"), posts.map { it.path })
@@ -89,7 +92,7 @@ class MdxTest {
     }
 
     @Test
-    fun savingKeepsMdxSuffixAndCollisionsStayMdx() {
+    fun savingKeepsMdxSuffixAndCollisionsStayMdx() = runBlocking<Unit> {
         assertEquals("笔-记.md", HexoPaths.fileNameForTitle("笔 记"))
         assertEquals("笔-记.md", HexoPaths.fileNameFor("笔 记", ""))
         assertEquals("custom.mdx", HexoPaths.fileNameFor("标题", "custom.mdx", ".mdx"))
@@ -146,7 +149,7 @@ class MdxTest {
     }
 
     @Test
-    fun leadingImportsAndExportsStayRawIncludingMultiline() {
+    fun leadingImportsAndExportsStayRawIncludingMultiline() = runBlocking<Unit> {
         val source = """
             import Foo from './Foo'
             import {
@@ -182,7 +185,7 @@ class MdxTest {
     }
 
     @Test
-    fun standaloneJsxAndExpressionsBypassMarkdownRules() {
+    fun standaloneJsxAndExpressionsBypassMarkdownRules() = runBlocking<Unit> {
         val source = """
             <Note title={a > b}>
 
@@ -221,7 +224,7 @@ class MdxTest {
     }
 
     @Test
-    fun paragraphsWithComponentTagsStayVerbatim() {
+    fun paragraphsWithComponentTagsStayVerbatim() = runBlocking<Unit> {
         val source = "段落里有 <Callout>原文</Callout> 不能改尖括号。\n下一行仍是同一段 <Icon />。"
         val block = parseBlocks(source, mdx = true).single()
         val raw = assertIs<Block.Raw>(block)
@@ -244,7 +247,7 @@ class MdxTest {
     }
 
     @Test
-    fun hexoTemplateTagsStayOrdinaryParagraphs() {
+    fun hexoTemplateTagsStayOrdinaryParagraphs() = runBlocking<Unit> {
         val source = """
             {% asset_img a.jpg 配图 %}
 
@@ -279,14 +282,14 @@ class MdxTest {
         autoBuild = false,
     )
 
-    private fun publish(
+    private suspend fun publish(
         settings: BlogSettings,
         document: PostDocument,
         existing: Set<String> = emptySet(),
         asMdx: Boolean = false,
     ): PublishingTransport {
         val transport = PublishingTransport(existing)
-        BlogService(GitHubClient(transport, "token"), settings).publish(document, asMdx = asMdx)
+        BlogService(GitHubClient(transport, "token"), settings, readLocal = { java.io.File(it).readBytes() }).publish(document, asMdx = asMdx)
         return transport
     }
 
@@ -300,7 +303,7 @@ private class PublishingTransport(existing: Set<String>) : HttpTransport {
     val writes = mutableListOf<String>()
     private val files = existing.associateWith { "---\ntitle: 已有\n---\n" }.toMutableMap()
 
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         val path = URLDecoder.decode(request.url.substringAfter("/contents/").substringBefore("?"), Charsets.UTF_8)
         if (request.method == "PUT") {
             writes += path

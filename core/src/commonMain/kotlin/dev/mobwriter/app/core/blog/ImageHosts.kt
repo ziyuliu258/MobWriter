@@ -4,7 +4,7 @@ import dev.mobwriter.app.core.model.BlogException
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.ImageHostSettings
 import dev.mobwriter.app.core.model.ImageStore
-import java.net.URI
+import dev.mobwriter.app.core.net.WebUri
 
 /** 发布前对图床配置的判断。未选择图床时保持博客仓库内存放。 */
 sealed interface ImageHostPlan {
@@ -189,14 +189,14 @@ object ImageHosts {
         (accessKey.length >= 8 && url.contains(accessKey)) || (secretKey.length >= 8 && url.contains(secretKey))
 
     private fun httpsAddress(value: String): Boolean {
-        val parsed = runCatching { URI(value.trim()) }.getOrNull() ?: return false
+        val parsed = runCatching { WebUri(value.trim()) }.getOrNull() ?: return false
         return parsed.scheme?.lowercase() == "https" &&
             !parsed.host.isNullOrBlank() &&
             parsed.userInfo.isNullOrBlank()
     }
 
     private fun endpointHasQuery(endpoint: String): Boolean {
-        val parsed = URI(endpoint.trim())
+        val parsed = WebUri(endpoint.trim())
         return !parsed.rawQuery.isNullOrBlank() || !parsed.fragment.isNullOrBlank()
     }
 
@@ -208,7 +208,7 @@ object ImageHosts {
         key.split('/').filter { it.isNotEmpty() }.joinToString("/") { encodeSegment(it) }
 
     internal fun encodeSegment(value: String): String {
-        val bytes = value.toByteArray(Charsets.UTF_8)
+        val bytes = value.encodeToByteArray()
         val out = StringBuilder(bytes.size)
         for (byte in bytes) {
             val c = byte.toInt() and 0xff
@@ -216,7 +216,7 @@ object ImageHosts {
                 c in 'a'.code..'z'.code ||
                 c in '0'.code..'9'.code ||
                 c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
-            if (unreserved) out.append(c.toChar()) else out.append("%").append("%02X".format(c))
+            if (unreserved) out.append(c.toChar()) else out.append("%").append(c.toString(16).uppercase().padStart(2, '0'))
         }
         return out.toString()
     }

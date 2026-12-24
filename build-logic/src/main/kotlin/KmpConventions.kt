@@ -18,7 +18,7 @@ internal val Project.flatName: String
 
 /**
  * android（AGP 9 的 KMP 库插件）+ jvm（桌面）+ iOS（真机 arm64 与 Apple Silicon 模拟器）+ wasmJs（浏览器）。
- * JVM 21、compileSdk 37、minSdk 35，与 :app 一致；namespace = dev.mobwriter.<模块路径>。
+ * JVM 21、compileSdk 37.2、minSdk 35，与 :app 一致；namespace = dev.mobwriter.<模块路径>。
  *
  * iOS 目标在 Windows / Linux 上只编 klib（检查代码能否编译），链接 framework 和出包要在 macOS 上做。
  */
@@ -35,7 +35,8 @@ internal fun Project.configureKmpLibrary() {
     val android = (kotlinExtensions.findByName("android") ?: kotlinExtensions.getByName("androidLibrary"))
         as KotlinMultiplatformAndroidLibraryTarget
     android.namespace = "dev.mobwriter." + path.removePrefix(":").replace(':', '.')
-    android.compileSdk = 37
+    // Compose 1.13 的 AAR metadata 要求 compileSdk 不低于 37.1。
+    android.compileSdk { version = release(37) { minorApiLevel = 2 } }
     android.minSdk = 35
 
     kmp.jvm()

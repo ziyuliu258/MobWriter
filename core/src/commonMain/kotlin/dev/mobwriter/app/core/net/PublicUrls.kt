@@ -1,7 +1,6 @@
 package dev.mobwriter.app.core.net
 
 import dev.mobwriter.app.core.model.BlogException
-import java.net.URI
 
 /**
  * Cleartext HTTP is permitted only for loopback, matching the network security config.
@@ -16,12 +15,12 @@ object PublicUrls {
     }
 
     fun cleartextBlocked(url: String): Boolean {
-        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val parsed = runCatching { WebUri(url.trim()) }.getOrNull() ?: return false
         return parsed.scheme?.lowercase() == "http" && !isLoopback(parsed.host)
     }
 
-    fun requireFetchable(url: String, blockedMessage: String = CLEARTEXT_BLOCKED): URI {
-        val parsed = runCatching { URI(url) }.getOrElse { throw BlogException("网址格式无效。") }
+    fun requireFetchable(url: String, blockedMessage: String = CLEARTEXT_BLOCKED): WebUri {
+        val parsed = runCatching { WebUri(url) }.getOrElse { throw BlogException("网址格式无效。") }
         val scheme = parsed.scheme?.lowercase()
         if (parsed.host.isNullOrBlank() || (scheme != "https" && scheme != "http")) {
             throw BlogException("请输入完整的网址。")

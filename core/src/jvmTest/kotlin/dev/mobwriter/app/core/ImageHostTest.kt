@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.ImageHosts
 import dev.mobwriter.app.core.blog.ImageTarget
 import dev.mobwriter.app.core.blog.S3Signer
@@ -19,9 +20,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneOffset
+import kotlin.time.Clock
+import kotlin.time.Instant
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -32,12 +32,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ImageHostTest {
-    private val clock = Clock.fixed(Instant.parse("2026-11-18T03:04:05Z"), ZoneOffset.UTC)
+    private val clock = object : Clock {
+        override fun now(): Instant = Instant.parse("2026-11-18T03:04:05Z")
+    }
     private val secret = "test-secret-key-991"
     private val access = "test-access-key-991"
 
     @Test
-    fun legacySettingsStayInTheBlogRepository() {
+    fun legacySettingsStayInTheBlogRepository() = runBlocking<Unit> {
         val settings = BlogSettings()
         assertEquals(ImageStore.Repository, settings.imageHost.store)
         assertEquals("", settings.imageHost.endpoint)
@@ -49,7 +51,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun publicUrlsUseOnlyTheAddressTheUserTyped() {
+    fun publicUrlsUseOnlyTheAddressTheUserTyped() = runBlocking<Unit> {
         val s3 = s3Target(publicPrefix = "https://public.example/files")
         assertEquals(
             "https://public.example/files/blog/photo.webp",
@@ -73,7 +75,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun httpAndIncompleteHostsAreRejectedBeforeAnyUpload() {
+    fun httpAndIncompleteHostsAreRejectedBeforeAnyUpload() = runBlocking<Unit> {
         val http = s3Settings().copy(imageHost = s3Settings().imageHost.copy(publicPrefix = "http://public.example/files"))
         assertTrue(ImageHosts.plan(http) is dev.mobwriter.app.core.blog.ImageHostPlan.Invalid)
         val missing = s3Settings().copy(imageHost = s3Settings().imageHost.copy(secretKey = ""))
@@ -85,7 +87,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun s3SignatureUsesTheTypedEndpointAndKeepsTheSecretOutOfTheRequest() {
+    fun s3SignatureUsesTheTypedEndpointAndKeepsTheSecretOutOfTheRequest() = runBlocking<Unit> {
         val request = S3Signer.signedPut(
             endpoint = "https://storage.example",
             region = "lab",
@@ -103,7 +105,7 @@ class ImageHostTest {
         assertContentEquals("webp-bytes".toByteArray(), request.bodyBytes)
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            S3Signer.sha256Hex(byteArrayOf()),
+            sha256Hex(byteArrayOf()),
         )
         assertEquals(
             "41ba365b918842ef0b5eac14288ed693d97774538feaa7721c10311f065b98fc",
@@ -121,7 +123,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun unconfiguredPublishKeepsImagesInTheBlogRepo() {
+    fun unconfiguredPublishKeepsImagesInTheBlogRepo() = runBlocking<Unit> {
         val photo = tempPhoto()
         try {
             val transport = ImageHostTransport { githubAck(it) }
@@ -142,7 +144,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun s3PublishRewritesOnlyNewImagesAndSkipsTheBlogRepo() {
+    fun s3PublishRewritesOnlyNewImagesAndSkipsTheBlogRepo() = runBlocking<Unit> {
         val photo = tempPhoto()
         try {
             val transport = ImageHostTransport { request ->
@@ -171,7 +173,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun githubImageRepoPublishUsesTheTemplateAndNotTheBlogRepo() {
+    fun githubImageRepoPublishUsesTheTemplateAndNotTheBlogRepo() = runBlocking<Unit> {
         val photo = tempPhoto()
         try {
             val transport = ImageHostTransport { githubAck(it) }
@@ -194,7 +196,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun separateGithubTokenIsUsedOnlyForTheImageRepo() {
+    fun separateGithubTokenIsUsedOnlyForTheImageRepo() = runBlocking<Unit> {
         val photo = tempPhoto()
         val login = "login-token-aaa"
         val image = "image-token-bbb"
@@ -215,7 +217,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun emptyGithubTokenFallsBackToTheLoginToken() {
+    fun emptyGithubTokenFallsBackToTheLoginToken() = runBlocking<Unit> {
         val photo = tempPhoto()
         val login = "login-token-aaa"
         try {
@@ -232,7 +234,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun failedUploadLeavesThePendingImageAndWritesNoArticle() {
+    fun failedUploadLeavesThePendingImageAndWritesNoArticle() = runBlocking<Unit> {
         val photo = tempPhoto()
         try {
             val transport = ImageHostTransport { request ->
@@ -254,7 +256,7 @@ class ImageHostTest {
     }
 
     @Test
-    fun incompleteHostDoesNotFallBackToTheBlogRepo() {
+    fun incompleteHostDoesNotFallBackToTheBlogRepo() = runBlocking<Unit> {
         val photo = tempPhoto()
         try {
             val transport = ImageHostTransport { githubAck(it) }
@@ -270,7 +272,7 @@ class ImageHostTest {
         }
     }
 
-    private fun publish(
+    private suspend fun publish(
         settings: BlogSettings,
         document: PostDocument,
         transport: ImageHostTransport,
@@ -281,6 +283,7 @@ class ImageHostTest {
             settings,
             uploads = transport,
             clock = clock,
+            readLocal = { java.io.File(it).readBytes() },
         ).publish(document)
     }
 
@@ -366,7 +369,7 @@ private class ImageHostTransport(
     private val handler: (HttpRequest) -> HttpResponse,
 ) : HttpTransport {
     val seen = mutableListOf<HttpRequest>()
-    override fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse {
         seen += request
         return handler(request)
     }

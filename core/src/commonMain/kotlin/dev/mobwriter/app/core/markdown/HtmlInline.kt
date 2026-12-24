@@ -1,6 +1,6 @@
 package dev.mobwriter.app.core.markdown
 
-import java.net.URI
+import dev.mobwriter.app.core.net.WebUri
 
 internal data class HtmlInlineTag(
     val name: String,
@@ -108,7 +108,7 @@ internal object HtmlInline {
                 val codePoint = entity.drop(if (hex) 2 else 1).toIntOrNull(if (hex) 16 else 10)
                     ?: return null
                 if (codePoint !in 1..0x10FFFF || codePoint in 0xD800..0xDFFF) return null
-                String(Character.toChars(codePoint))
+                codePointText(codePoint)
             }
         }
         return decoded to after
@@ -129,9 +129,16 @@ internal object HtmlInline {
                 }
             }
         }
-        val uri = runCatching { URI(value) }.getOrNull() ?: return null
+        val uri = runCatching { WebUri(value) }.getOrNull() ?: return null
         return value.takeIf { uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() }
     }
+
+    private fun codePointText(codePoint: Int): String =
+        if (codePoint < 0x10000) codePoint.toChar().toString()
+        else charArrayOf(
+            (0xD800 + ((codePoint - 0x10000) shr 10)).toChar(),
+            (0xDC00 + ((codePoint - 0x10000) and 0x3FF)).toChar(),
+        ).concatToString()
 
     private data class Opening(val name: String, val start: Int, val after: Int, val href: String?)
 }

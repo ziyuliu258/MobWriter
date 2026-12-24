@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core
 
+import kotlinx.coroutines.runBlocking
 import dev.mobwriter.app.core.blog.WebBlogImporter
 import dev.mobwriter.app.core.model.BlogException
 import kotlin.test.Test
@@ -10,7 +11,7 @@ import kotlin.test.assertTrue
 
 class WebBlogImporterTest {
     @Test
-    fun importsSingleHexoArticleWithHighlightAndKatex() {
+    fun importsSingleHexoArticleWithHighlightAndKatex() = runBlocking<Unit> {
         val pages = mapOf(
             "https://alice.github.io/2026/05/hello/" to """
                 <!doctype html>
@@ -55,7 +56,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun discoversArticlesFromAtomFeedAndImportsShikiCode() {
+    fun discoversArticlesFromAtomFeedAndImportsShikiCode() = runBlocking<Unit> {
         val pages = mapOf(
             "https://blog.example.org/" to """
                 <html><head>
@@ -94,7 +95,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun discoversArticlesFromAstroSitemapIndex() {
+    fun discoversArticlesFromAstroSitemapIndex() = runBlocking<Unit> {
         val pages = mapOf(
             "https://astro.example.org/" to "<html><body><h1>Astro Site</h1></body></html>",
             "https://astro.example.org/sitemap-index.xml" to """
@@ -120,7 +121,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun fallsBackToHomepageLinks() {
+    fun fallsBackToHomepageLinks() = runBlocking<Unit> {
         val pages = mapOf(
             "https://plain.example.org/" to """
                 <html><body>
@@ -138,7 +139,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun discoversAllArticlesOnSubpathBlogWithMainBody() {
+    fun discoversAllArticlesOnSubpathBlogWithMainBody() = runBlocking<Unit> {
         val pages = mapOf(
             "https://example.org/blog" to """
                 <html><head>
@@ -168,7 +169,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun mergesTruncatedFeedWithFullSitemapAndArchives() {
+    fun mergesTruncatedFeedWithFullSitemapAndArchives() = runBlocking<Unit> {
         val pages = mutableMapOf<String, String>()
         pages["https://blog.example.org/"] = """
             <html><head>
@@ -196,7 +197,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun excludesMusicTagsDateArchivesAndOutOfScopePages() {
+    fun excludesMusicTagsDateArchivesAndOutOfScopePages() = runBlocking<Unit> {
         val pages = mapOf(
             "https://example.org/blog" to """
                 <html><body>
@@ -230,7 +231,7 @@ class WebBlogImporterTest {
     }
 
     @Test
-    fun rejectsCleartextImportUrlsAndStillAllowsLoopback() {
+    fun rejectsCleartextImportUrlsAndStillAllowsLoopback() = runBlocking<Unit> {
         val blocked = assertFailsWith<BlogException> {
             WebBlogImporter.normalizeUrl("http://blog.example.org/posts/hello/")
         }

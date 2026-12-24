@@ -38,14 +38,16 @@ data class PaletteChoice(val key: String) {
 
     val label: String get() = preset?.label ?: if (customAccent != null) "自定义" else Palette.Cinnabar.label
 
-    fun summary(): String = preset?.label ?: customAccent?.let { "#%06X".format(it) } ?: Palette.Cinnabar.label
+    fun summary(): String = preset?.label ?: customAccent?.let { "#" + hex6(it) } ?: Palette.Cinnabar.label
 
     companion object {
         private val CUSTOM = Regex("custom#([0-9A-Fa-f]{6})")
 
+        private fun hex6(value: Int): String = value.toString(16).uppercase().padStart(6, '0')
+
         fun preset(palette: Palette): PaletteChoice = PaletteChoice(palette.key)
 
-        fun custom(rgb: Int): PaletteChoice = PaletteChoice("custom#%06X".format(rgb and 0xFFFFFF))
+        fun custom(rgb: Int): PaletteChoice = PaletteChoice("custom#" + hex6(rgb and 0xFFFFFF))
 
         fun fromStored(value: String?): PaletteChoice {
             if (value.isNullOrBlank()) return preset(Palette.Cinnabar)
