@@ -21,12 +21,22 @@ targets:
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}
+        # 更新源，也用来找账号服务的地址。xcodebuild 时用同名参数传入，不传就无法注册和登录。
+        MobWriterUpdateOwner: $(MOBWRITER_UPDATE_OWNER)
+        MobWriterUpdateRepo: $(MOBWRITER_UPDATE_REPO)
         # Compose 在 ProMotion 屏上按 120 Hz 刷新需要这一项。
         CADisableMinimumFrameDurationOnPhone: true
+        NSPhotoLibraryAddUsageDescription: 保存文章里的图片到相册时需要这项权限。
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.mobwriter.app.oauth
+            CFBundleURLSchemes:
+              - mobwriter
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mobwriter.app
         PRODUCT_NAME: MobWriter
+        MOBWRITER_UPDATE_OWNER: ""
+        MOBWRITER_UPDATE_REPO: ""
         FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
         OTHER_LDFLAGS: "$(inherited) -framework Shared"
         ENABLE_USER_SCRIPT_SANDBOXING: NO

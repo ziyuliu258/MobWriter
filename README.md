@@ -94,15 +94,19 @@ Xcode 构建时会先运行 `:shared:embedAndSignAppleFrameworkForXcode`。在 W
 ## 开发
 
 ```sh
-./gradlew :core:test :app:lintDebug
+./gradlew :core:jvmTest :shared:testAndroidHostTest :app:lintDebug
 ```
 
-个人参数放在被忽略的 `config/*.local.*` 中，可从 `config/private.example.properties` 复制。常规测试不读取本机博客。只有执行 `./gradlew :core:test -PincludeLocalPosts=true` 时，才会使用其中的 `test.postsDirectory`。
+个人参数放在被忽略的 `config/*.local.*` 中，可从 `config/private.example.properties` 复制。常规测试不读取本机博客。只有执行 `./gradlew :core:jvmTest -PincludeLocalPosts=true` 时，才会使用其中的 `test.postsDirectory`。
 
 提交前运行 `python3 scripts/check-privacy.py`。它只报告问题所在文件和类别，不打印配置内容。执行 `git config core.hooksPath .githooks` 可以启用本地提交检查。
 
-`app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 是发布工作流模板，`deploy/schedule.yml` 与 `deploy/schedule-astro.yml` 是可选的定时重新构建模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
+`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`shared/` 是各端共用的界面和数据层，两者都是多平台模块。`app/`、`desktop/`、`web/`、`iosApp/` 分别是 Android、桌面、网页和 iOS 的外壳，系统能力都收在 `shared` 的 `AppPlatform` 后面。`deploy/publish.yml` 是发布工作流模板，`deploy/schedule.yml` 与 `deploy/schedule-astro.yml` 是可选的定时重新构建模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
 
 ## MobWriter 账号与私密文稿
 
 打开应用后注册或登录 MobWriter 账号。手机号和 GitHub 账号都不是注册条件。私密文稿支持新建草稿、直接编辑 Markdown 和导入原稿。托管平台授权入口位于「我的 → 绑定托管账号」。服务配置与文稿接口见[同步服务说明](server/README.md)。
+
+## 许可证
+
+墨哺以 [GNU GPLv3](LICENSE) 发布。随附的第三方组件保留各自的许可证，见 `third_party/`。

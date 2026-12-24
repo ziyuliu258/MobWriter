@@ -1,35 +1,34 @@
 import java.util.Properties
 
+// :core —— 博客业务逻辑（android / jvm / iOS / Web）：Markdown 编解码、GitHub 与静态托管、同步、更新检查。
+// 只写公共 Kotlin；网络走 Ktor，各端只差一个引擎。
 plugins {
-    kotlin("jvm")
-    kotlin("plugin.serialization")
+    id("mobwriter.kmp.library")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    sourceSets {
+        commonMain.dependencies {
+            api(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.serialization.json)
+            api(libs.kotlinx.datetime)
+            // SyncError 继承它的 IOException，界面要能捕获。
+            api(libs.kotlinx.io)
+            implementation(libs.ktor.client.core)
+            implementation(libs.ksoup)
+            implementation(libs.okio)
+            implementation(libs.jetbrains.markdown)
+        }
+        androidMain.dependencies { implementation(libs.ktor.client.okhttp) }
+        jvmMain.dependencies { implementation(libs.ktor.client.okhttp) }
+        iosMain.dependencies { implementation(libs.ktor.client.darwin) }
+        wasmJsMain.dependencies { implementation(libs.ktor.client.js) }
+        jvmTest.dependencies { implementation(kotlin("test-junit5")) }
     }
 }
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}
-
-dependencies {
-    implementation("org.commonmark:commonmark:0.24.0")
-    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
-    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
-    implementation("io.github.rctcwyvrn:blake3:1.3")
-    implementation("org.jsoup:jsoup:1.22.1")
-    runtimeOnly("com.google.re2j:re2j:1.8")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-    testImplementation(kotlin("test"))
-}
-
-tasks.test {
+tasks.named<Test>("jvmTest") {
     useJUnitPlatform()
     // Private real-world fixtures are opt-in and never compiled into the app.
     if (providers.gradleProperty("includeLocalPosts").orNull == "true") {

@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 fun mobwriterValue(property: String, env: String): String {
@@ -38,7 +37,10 @@ val hasReleaseKey = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAli
 
 android {
     namespace = "dev.mobwriter.app"
-    compileSdk = 37
+    // Compose 1.13 要求不低于 37.1。只决定用哪套 SDK 编译，不影响能装的系统版本。
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.mobwriter.app"
@@ -98,10 +100,6 @@ android {
         buildConfig = true
     }
 
-    testOptions {
-        unitTests.isIncludeAndroidResources = true
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -122,33 +120,9 @@ androidComponents {
 }
 
 dependencies {
-    implementation(project(":core"))
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
-    implementation(composeBom)
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // 界面、数据层和系统接口的 Android 实现都在 :shared，这里只剩入口 Activity 和安装包配置。
+    implementation(project(":shared"))
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
-    // 顶栏渐进模糊、底栏毛玻璃的采样（Apache-2.0）
-    implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.browser:browser:1.9.0")
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.security:security-crypto:1.0.0")
-    implementation("androidx.exifinterface:exifinterface:1.3.7")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("ru.noties:jlatexmath-android:0.2.0")
-    testImplementation(composeBom)
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
 }
